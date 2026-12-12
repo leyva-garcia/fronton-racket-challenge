@@ -1,6 +1,7 @@
 /* ==========================================================================
    FRONTON RACKET CHALLENGE
    Vanilla JavaScript + Canvas 2D. No libraries, no build step.
+   The texts that the player reads are in translations.js: t('common.play').
 
    HOW THIS FILE IS ORGANISED
      1. CONFIG          every value you may want to tweak
@@ -16,7 +17,9 @@
     11. InputManager    mouse, touch and keyboard
     12. ShareManager    sharing, clipboard, WhatsApp, PNG scorecard
     13. UIManager       menus and on-screen numbers (HTML)
-    14. Game            rules and main loop; connects everything above
+    14. MatchManager    rules and score of "Partido individual"
+    15. BotPlayer       the virtual rival
+    16. Game            rules and main loop; connects everything above
 
    THE 3D WORLD (units are metres)
      x: horizontal. 0 is the court centre, negative is left.
@@ -34,10 +37,16 @@ const CONFIG = {
     name: 'Fronton Racket',
     website: 'https://fronton-racket.vercel.app',
     whatsapp: 'https://wa.me/59899401543',
-    paddlesMessage: 'Hola, estuve jugando Fronton Racket Challenge y me gustaría conocer más sobre las paletas.',
-    learnMessage: 'Hola, me interesa aprender a jugar al frontón en Montevideo. ¿Cómo puedo participar?',
-    // {score} is replaced with the player's points
-    shareMessage: '¡Conseguí {score} puntos en Fronton Racket Challenge!\n¿Podés superar mi récord? 🏓'
+    courtsMap: 'https://www.google.com/maps/d/u/0/viewer?mid=1aMbGE5dS9cuW7yfaJRhR7vGQ77BaGfg&ll=-34.893402674433574%2C-56.1668677&z=13'
+  },
+
+  /* ---- Images ----
+     Optimised copies made from the originals in the "images" folder. Paths are
+     relative and case-sensitive. If one is missing, the game draws instead.
+     The picture of each paddle is in its own block of "paddles".            */
+  images: {
+    logo: 'assets/optimized/fr-logo.webp',   // official logo, transparent
+    wolf: 'assets/optimized/wolf.webp'       // howling wolf, transparent
   },
 
   // ---- Court dimensions (metres) ----
@@ -63,7 +72,7 @@ const CONFIG = {
     // Never below deepFrom metres; at deepAlways metres the chance is 100%.
     deepFrom: 2.2,
     deepAlways: 4.6,
-    sideWallBounce: 0.85,
+    sideWallBounce: 0.96,   // left wall: keeps 96% of the sideways speed (4% loss)
     floorBounce: 0.76,
     floorFriction: 0.95
   },
@@ -72,7 +81,8 @@ const CONFIG = {
   aim: {
     height: 2.7,            // target height on the wall for a centred hit
     verticalRange: 1.9,     // extra height from hitting with the top/bottom
-    horizontalRange: 2.9,   // extra side angle from hitting with the sides
+    horizontalRange: 2.9,   // extra side angle from hitting with the right side
+    leftRange: 4.8,         // the same for the left side: wide enough to play off the wall
     keepSide: 0.55,         // 0 = always aim at the centre, 1 = straight ahead
     paddleSpeedX: 0.15,     // influence of the paddle's own movement
     paddleSpeedY: 0.06,
@@ -85,24 +95,34 @@ const CONFIG = {
     reachX: 3.6,
     minY: 0.35,
     maxY: 3.0,
-    bladeSize: 0.36,        // half the width of the drawn blade, in metres
-    hitRadius: 0.62,        // effective hitting area (bigger = easier)
+    bladeSize: 0.37,        // one blade unit, in metres: the blade is 1.85 units wide
+    hitTolerance: 0.1,      // the hitting area is the drawn blade plus this share (10%)
     zoneFront: 1.2,         // the hitting zone starts this far in front...
     zoneBack: 0.7,          // ...and ends this far behind the paddle
-    swingWindow: 0.24,      // seconds a swing stays "active"
+    swingWindow: 0.15,      // seconds in which a swing can hit the ball...
+    swingBuffer: 0.15,      // ...plus this margin for slightly early swings
     swingCooldown: 0.36,
     swingAnimation: 0.32,
-    assistRadius: 1.2       // hitting-area multiplier with beginner help
+    swingForward: 0.5,      // metres the blade moves forward in the swing
+    assistTolerance: 0.45   // replaces hitTolerance with beginner help
   },
 
-  // ---- Scoring ----
-  scoring: {
-    validReturn: 10,
-    volley: 5,
-    streakEvery: 5,         // a streak bonus every 5 returns in a row...
-    streakBonusStep: 5,     // ...worth 5, then 10, then 15 points...
-    streakBonusMax: 30      // ...up to this maximum
-  },
+  /* ---- Touch ----
+     'relative': the paddle moves as much as the finger, which can rest anywhere
+     and never covers it. 'absolute': the paddle stays above the finger,
+     offsetY pixels higher.                                                  */
+  touch: { mode: 'relative', sensitivity: 1.25, offsetY: 90 },
+
+  /* ---- Performance ----
+     On a slow device the picture loses some sharpness and particles. The
+     physics never change. slowFrame: seconds per frame considered slow.     */
+  performance: { adaptive: true, pixelRatios: [2, 1.5, 1], slowFrame: 0.024 },
+
+  /* ---- Scoring ----
+     One valid return = one point, in every mode and with every paddle. In
+     "Partido individual", one rally won = one point. There are no bonuses.
+     These streaks only show a message; they never give points.             */
+  streakMessages: [5, 10, 20, 30, 40, 50, 75, 100],
 
   // ---- Difficulty ----
   difficulty: {
@@ -111,65 +131,129 @@ const CONFIG = {
   },
 
   /* ---- Game modes ----
+     Their names and descriptions are in translations.js, under "modes".
      tempo       overall speed (1 = normal)
      tempoStep   speed added per level
      tempoMax    speed limit, so the game always stays playable
      spreadX     how far from the centre the ball may come back (metres)
      spreadStep  metres added to spreadX per level
-     lives       null = unlimited;  duration: null = no clock            */
+     lives       null = unlimited;  duration: null = no clock
+     restart     seconds between a mistake and the next serve
+     hud         what is shown during the match                           */
   modes: {
     training: {
-      name: 'Entrenamiento',
-      description: 'Vidas ilimitadas, pelota lenta y golpe automático.',
       lives: null, duration: null, alwaysAssist: true,
-      tempo: 0.74, tempoStep: 0.015, tempoMax: 0.9, spreadX: 2.0, spreadStep: 0
+      tempo: 0.74, tempoStep: 0.015, tempoMax: 0.9, spreadX: 2.0, spreadStep: 0,
+      restart: 1.1, hud: ['score', 'streak', 'bestStreak']
     },
     challenge: {
-      name: 'Desafío de 60 segundos',
-      description: 'Sumá todo lo que puedas. Si errás, la pelota vuelve a salir.',
       lives: null, duration: 60, alwaysAssist: false,
-      tempo: 1.0, tempoStep: 0.04, tempoMax: 1.5, spreadX: 2.4, spreadStep: 0.05
+      tempo: 1.0, tempoStep: 0.04, tempoMax: 1.5, spreadX: 2.4, spreadStep: 0.05,
+      restart: 0.6, hud: ['score', 'time', 'best']
     },
     survival: {
-      name: 'Supervivencia',
-      description: 'Tres vidas y una pelota cada vez más rápida.',
       lives: 3, duration: null, alwaysAssist: false,
-      tempo: 0.92, tempoStep: 0.055, tempoMax: 1.85, spreadX: 2.4, spreadStep: 0.08
+      tempo: 0.92, tempoStep: 0.055, tempoMax: 1.85, spreadX: 2.4, spreadStep: 0.08,
+      restart: 1.1, hud: ['score', 'lives', 'best']
+    }
+  },
+
+  /* ---- "Partido individual": a match against a virtual rival ----
+     Values of each difficulty level (names in translations.js, "levels"):
+       tempo, tempoMax   speed at the start of a rally, and its limit
+       rallyGain         speed added by each return, so long rallies get harder
+       spreadX           how far from the centre the ball may come back (metres)
+       reaction          delay before the rival reacts (milliseconds, min-max)
+       speed             top running speed (metres/second)
+       acceleration      how fast it reaches that speed (metres/second²)
+       positionError     typical error when placing the paddle (metres)
+       mistakeChance     chance (0-1) of a clear mistake on each ball
+       shotError         typical error of its shots (metres)
+       leftWallChance    share of shots played off the left wall
+       angledChance      share of shots sent away from the person
+       volleyChance      how often it tries to hit before the bounce
+       shotSpeed         shot speed multiplier (min-max)
+       paddle            id of the model it uses                          */
+  duel: {
+    points: 11,
+    lead: 2,
+    serveTimeout: 6,        // seconds you have to serve before it is automatic
+    countdownBeat: 0.5,     // length of each number between points (seconds)
+    label: 'RIVAL',         // printed on the paddle of the rival, in every language
+    bot: {
+      home: { x: 1.9, z: 3.2 },   // where it waits (x changes side)
+      minZ: 1.35, maxZ: 5.8,      // nearest and farthest place where it hits
+      comfortZ: 3.0,
+      forward: 0.35,              // distance from its body to its paddle
+      hand: 0.4,
+      armLeft: 0.7, armRight: 0.95, armSpeed: 4.5
+    },
+    levels: {
+      easy: {
+        tempo: 0.78, tempoMax: 1.05, rallyGain: 0.015, spreadX: 2.2,
+        reaction: [450, 650], speed: 3.0, acceleration: 9,
+        positionError: 0.27, mistakeChance: 0.18, shotError: 0.42,
+        leftWallChance: 0.04, angledChance: 0.15, volleyChance: 0.15,
+        shotSpeed: [0.85, 0.95], paddle: 'classic'
+      },
+      medium: {
+        tempo: 0.95, tempoMax: 1.45, rallyGain: 0.025, spreadX: 2.7,
+        reaction: [250, 400], speed: 4.2, acceleration: 14,
+        positionError: 0.18, mistakeChance: 0.095, shotError: 0.3,
+        leftWallChance: 0.18, angledChance: 0.42, volleyChance: 0.3,
+        shotSpeed: [0.9, 1.05], paddle: 'control'
+      },
+      hard: {
+        tempo: 1.12, tempoMax: 1.85, rallyGain: 0.035, spreadX: 3.2,
+        reaction: [120, 250], speed: 5.4, acceleration: 20,
+        positionError: 0.11, mistakeChance: 0.035, shotError: 0.2,
+        leftWallChance: 0.3, angledChance: 0.5, volleyChance: 0.42,
+        shotSpeed: [0.9, 1.2], paddle: 'fire'
+      }
     }
   },
 
   /* ---- Paddle models ----
+     name   = official name, the same in every language. The description is in
+              translations.js: paddles.descriptions.<id>
      stats  = what the player sees (0-100). Fictional values.
      play   = what really changes in the game:
        power     ball speed multiplier
-       radius    hitting-area multiplier
+       blade     size of the blade: both the drawing and the hitting area
        error     random deviation of every shot, in metres
        follow    how quickly the paddle reaches your finger or mouse
-       streak    multiplier for the streak bonus
+     The paddle never changes the points: a return is worth 1 with all of them.
      art    = 'classic' | 'fire' | 'control' (drawing used without a photo)
-     image  = null, or the path of a transparent PNG, e.g. 'img/classic.png'
-              See the README to adjust imageScale, imageX and imageY.       */
+     image  = null, or the path of a transparent picture of the paddle.
+              See the README to adjust imageScale, imageX and imageY.
+     prints = pictures of CONFIG.images printed on the blade. x, y = centre and
+              width = size, in blade units: the blade is 1.85 wide and goes
+              from y = -1.47 (top) to 2.05 (handle).
+     label  = place and length of the word RIVAL, when the rival uses it    */
   paddles: [
     {
       id: 'classic', name: 'CLASSIC',
-      description: 'Potencia y control en equilibrio. Madera natural.',
       stats: { power: 70, control: 70, agility: 75 },
-      play: { power: 1.0, radius: 1.0, blade: 1.0, error: 0.3, follow: 24, streak: 1 },
-      art: 'classic', image: null, imageScale: 1, imageX: 0, imageY: 0
+      play: { power: 1.0, blade: 1.0, error: 0.3, follow: 24 },
+      art: 'classic', image: 'assets/optimized/paddle-classic.webp', imageScale: 1, imageX: 0, imageY: 0,
+      prints: [{ image: 'logo', x: 0, y: 0.5, width: 0.86 }],
+      label: { y: 0.1, length: 1.95 }
     },
     {
       id: 'fire', name: 'FIRE',
-      description: 'Tiros más veloces y 50% más de bono por racha, con menos precisión.',
       stats: { power: 95, control: 50, agility: 85 },
-      play: { power: 1.14, radius: 0.92, blade: 0.97, error: 0.6, follow: 30, streak: 1.5 },
-      art: 'fire', image: null, imageScale: 1, imageX: 0, imageY: 0
+      play: { power: 1.14, blade: 0.97, error: 0.6, follow: 30 },
+      art: 'fire', image: 'assets/optimized/paddle-fire.webp', imageScale: 1, imageX: 0, imageY: 0,
+      prints: [{ image: 'logo', x: 0, y: 1, width: 0.56 }],
+      label: { y: 0.34, length: 1.65 }
     },
     {
       id: 'control', name: 'CONTROL',
-      description: 'Zona de golpe más grande y tiros precisos, con menos potencia.',
       stats: { power: 50, control: 95, agility: 60 },
-      play: { power: 0.88, radius: 1.22, blade: 1.16, error: 0.12, follow: 18, streak: 1 },
-      art: 'control', image: null, imageScale: 1, imageX: 0, imageY: 0
+      play: { power: 0.88, blade: 1.22, error: 0.12, follow: 18 },
+      art: 'control', image: 'assets/optimized/paddle-control.webp', imageScale: 1, imageX: 0, imageY: 0,
+      prints: [{ image: 'wolf', x: 0, y: -0.42, width: 0.74 }, { image: 'logo', x: 0, y: 0.96, width: 0.56 }],
+      label: { y: 0.1, length: 1.95 }
     }
   ],
 
@@ -189,7 +273,11 @@ const CONFIG = {
   // ---- Camera ----
   camera: { z: -3.2, y: 1.75, horizon: 0.44, zoom: 1.4, zoomPortrait: 1.44 },
 
-  storageKey: 'fronton-racket-challenge'
+  /* Saved data. The records have their own key with a version, because the
+     points of the first scoring system cannot be compared with these ones.
+     The old records are kept, untouched, inside storageKey.                */
+  storageKey: 'fronton-racket-challenge',
+  recordsKey: 'fronton_scoring_v2'
 };
 
 /* ==========================================================================
@@ -232,6 +320,67 @@ function addGrain(canvas, strength, seed) {
   ctx.putImageData(image, 0, 0);
 }
 
+/** Distance from point P to the segment A-B (2D). */
+function pointToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared ? clamp(((px - ax) * dx + (py - ay) * dy) / lengthSquared, 0, 1) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+
+/** Is the point inside the polygon? Counts how many edges a ray crosses. */
+function pointInPolygon(x, y, points) {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [xi, yi] = points[i];
+    const [xj, yj] = points[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Distance from the path A-B to a polygon. 0 = the path touches or enters it. */
+function pathToPolygon(a, b, points) {
+  if (pointInPolygon(a.x, a.y, points) || pointInPolygon(b.x, b.y, points)) return 0;
+  const side = (p, q, x, y) => (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+  let distance = Infinity;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const p = points[j], q = points[i];
+    const crosses = side(p, q, a.x, a.y) * side(p, q, b.x, b.y) < 0 &&
+      side([a.x, a.y], [b.x, b.y], p[0], p[1]) * side([a.x, a.y], [b.x, b.y], q[0], q[1]) < 0;
+    if (crosses) return 0;
+    distance = Math.min(distance,
+      pointToSegment(a.x, a.y, p[0], p[1], q[0], q[1]), pointToSegment(b.x, b.y, p[0], p[1], q[0], q[1]),
+      pointToSegment(p[0], p[1], a.x, a.y, b.x, b.y), pointToSegment(q[0], q[1], a.x, a.y, b.x, b.y));
+  }
+  return distance;
+}
+
+/**
+ * Loads each picture once and keeps it. The game never waits for them: until
+ * a picture arrives (or if it is missing) the drawings made by code are used.
+ */
+const Assets = {
+  images: new Map(),
+  isEnabled: true,
+
+  load(onReady) {
+    const paths = [...Object.values(CONFIG.images), ...CONFIG.paddles.map((model) => model.image)];
+    for (const path of new Set(paths.filter(Boolean))) {
+      const image = new Image();
+      image.onload = () => {
+        this.images.set(path, image);
+        onReady(path);
+      };
+      image.onerror = () => console.warn(`Could not load ${path}; using the drawing instead.`);
+      image.src = path;
+    }
+  },
+
+  /** The picture, or undefined if it is not available (yet). */
+  get(path) { return this.isEnabled ? this.images.get(path) : undefined; }
+};
+
 /** True when the device asks for less animation. Read live, it can change. */
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const prefersReducedMotion = () => reducedMotionQuery.matches;
@@ -243,28 +392,38 @@ const prefersReducedMotion = () => reducedMotionQuery.matches;
    ========================================================================== */
 class StorageManager {
   constructor() {
-    this.data = this.sanitize(this.read());
+    this.data = this.sanitize(this.read(CONFIG.storageKey), this.read(CONFIG.recordsKey));
   }
 
-  read() {
+  read(key) {
     try {
-      return JSON.parse(window.localStorage.getItem(CONFIG.storageKey)) || {};
+      return JSON.parse(window.localStorage.getItem(key)) || {};
     } catch (error) {
       return {};
     }
   }
 
   /** Rebuilds the data field by field; anything invalid gets its default. */
-  sanitize(raw) {
+  sanitize(raw, rawRecords) {
     const source = raw && typeof raw === 'object' ? raw : {};
+    const current = (rawRecords && rawRecords.records) || {};
     const number = (value) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
     const records = {};
+    const oldRecords = {}; // from the first scoring system: kept, never used
     for (const mode of Object.keys(CONFIG.modes)) {
-      records[mode] = number(source.records && source.records[mode]);
+      records[mode] = number(current[mode]);
+      oldRecords[mode] = number(source.records && source.records[mode]);
+    }
+    const duel = {};
+    for (const level of Object.keys(CONFIG.duel.levels)) {
+      const saved = (source.duel && source.duel[level]) || {};
+      duel[level] = { played: number(saved.played), won: number(saved.won), lost: number(saved.lost) };
     }
     const paddleExists = CONFIG.paddles.some((paddle) => paddle.id === source.paddle);
     return {
       records,
+      oldRecords,
+      duel,
       longestRally: number(source.longestRally),
       gamesPlayed: number(source.gamesPlayed),
       paddle: paddleExists ? source.paddle : CONFIG.paddles[0].id,
@@ -275,7 +434,9 @@ class StorageManager {
 
   save() {
     try {
-      window.localStorage.setItem(CONFIG.storageKey, JSON.stringify(this.data));
+      const { records, oldRecords, ...rest } = this.data;
+      window.localStorage.setItem(CONFIG.storageKey, JSON.stringify({ ...rest, records: oldRecords }));
+      window.localStorage.setItem(CONFIG.recordsKey, JSON.stringify({ records }));
     } catch (error) {
       // Private browsing or a full disk: records last until the tab is closed.
     }
@@ -295,6 +456,15 @@ class StorageManager {
     this.save();
     return isRecord;
   }
+
+  /** Stores a finished match against the rival. */
+  saveDuel(level, hasWon) {
+    const stats = this.data.duel[level];
+    stats.played += 1;
+    stats[hasWon ? 'won' : 'lost'] += 1;
+    this.data.gamesPlayed += 1;
+    this.save();
+  }
 }
 
 /* ==========================================================================
@@ -306,6 +476,8 @@ class AudioManager {
   constructor(enabled) {
     this.enabled = enabled;
     this.context = null;
+    this.isHeld = false;      // true while the game is paused
+    this.isReleasing = false; // true while the sound is starting again
   }
 
   unlock() {
@@ -319,10 +491,26 @@ class AudioManager {
         this.master.connect(this.context.destination);
         this.noise = this.createNoise();
       }
-      if (this.context.state !== 'running') this.context.resume().catch(() => {});
+      if (this.context.state !== 'running' && !this.isHeld) this.context.resume().catch(() => {});
     } catch (error) {
       this.context = null; // No audio available: the game simply stays silent.
     }
+  }
+
+  /** Pause: freezes every sound, including the ones still ringing. */
+  hold() {
+    this.isHeld = true;
+    this.isReleasing = false;
+    if (this.context) this.context.suspend().catch(() => {});
+  }
+
+  /** End of the pause. Sounds requested while it restarts are not lost. */
+  release() {
+    if (!this.isHeld) return;
+    this.isHeld = false;
+    if (!this.context) return;
+    this.isReleasing = true;
+    this.context.resume().catch(() => {}).then(() => { this.isReleasing = false; });
   }
 
   /** Half a second of white noise, reused by every impact sound. */
@@ -335,7 +523,8 @@ class AudioManager {
   }
 
   get ready() {
-    return this.enabled && this.context && this.context.state === 'running';
+    return this.enabled && this.context && !this.isHeld &&
+      (this.context.state === 'running' || this.isReleasing);
   }
 
   /** A note whose pitch slides from one frequency to another. */
@@ -392,13 +581,21 @@ class AudioManager {
     this.tone(150, 70, 0.12, { volume: 0.4 });
   }
 
+  /** Left wall: a drier, sharper knock than the front wall. strength: 0 to 1. */
+  sideWallHit(strength) {
+    const volume = 0.35 + strength * 0.65;
+    this.burst(1150, 0.035, { q: 0.9, volume: 0.5 * volume });
+    this.burst(380, 0.13, { type: 'lowpass', volume: 0.5 * volume });
+    this.tone(205, 95, 0.1, { volume: 0.36 * volume });
+  }
+
   floorBounce() {
     this.burst(300, 0.06, { type: 'lowpass', volume: 0.35 });
     this.tone(220, 120, 0.07, { volume: 0.25 });
   }
 
   point() { this.tone(880, 990, 0.1, { type: 'triangle', volume: 0.1 }); }
-  bonus() { this.melody([784, 988, 1319], 0.07, { duration: 0.16, type: 'triangle', volume: 0.16 }); }
+  cheer() { this.melody([784, 988, 1319], 0.07, { duration: 0.16, type: 'triangle', volume: 0.16 }); }
   lifeLost() { this.tone(330, 110, 0.4, { type: 'sawtooth', volume: 0.12 }); }
   count(last) { this.tone(last ? 880 : 440, last ? 880 : 440, last ? 0.3 : 0.12, { type: 'triangle', volume: 0.2 }); }
   gameOver() { this.melody([523, 440, 349, 262], 0.17, { duration: 0.28, type: 'triangle', volume: 0.22 }); }
@@ -475,12 +672,41 @@ class Physics {
     ball.z += ball.vz * time;
     ball.vy -= physics.gravity * time;
 
-    // --- Front wall. We check whether the PATH crossed the wall, not only the
-    // final position, so a fast ball can never go through it. ---
+    // We check whether the PATH crossed each wall, not only the final position,
+    // so a fast ball can never go through. Each "time" says at which moment of
+    // this step (0 = start, 1 = end) the ball touches the wall.
     const wallZ = court.depth - radius;
-    if (ball.vz > 0 && startZ <= wallZ && ball.z >= wallZ) {
-      const t = (wallZ - startZ) / (ball.z - startZ);
-      const hitX = lerp(startX, ball.x, t);
+    const leftX = -court.width / 2 + radius; // the ball's edge touches, not its centre
+    const hitsFront = ball.vz > 0 && startZ <= wallZ && ball.z >= wallZ;
+    const frontTime = hitsFront ? (wallZ - startZ) / (ball.z - startZ) : 2;
+    const hitsLeft = ball.vx < 0 && ball.x <= leftX;
+    const leftTime = hitsLeft ? clamp((leftX - startX) / (ball.x - startX), 0, 1) : 2;
+
+    // --- Left wall. Only the sideways speed changes: it is reversed and loses
+    // a little energy. Forward and vertical speed stay exactly the same.
+    // In the corner, the wall that was touched first is resolved first. ---
+    let pathX = startX;   // where the sideways path begins...
+    let pathTime = 0;     // ...and at which moment of the step
+    if (hitsLeft && leftTime <= frontTime) {
+      events.push({
+        type: 'left',
+        x: -court.width / 2,
+        y: Math.max(radius, lerp(startY, ball.y, leftTime)),
+        z: lerp(startZ, ball.z, leftTime),
+        speed: -ball.vx
+      });
+      // The distance travelled "inside" the wall becomes distance away from it,
+      // so the ball always ends the step on the playable side.
+      ball.x = leftX + (leftX - Math.min(ball.x, leftX)) * physics.sideWallBounce;
+      ball.vx *= -physics.sideWallBounce;
+      pathX = leftX;
+      pathTime = leftTime;
+    }
+
+    // --- Front wall ---
+    if (hitsFront) {
+      const t = frontTime;
+      const hitX = pathTime < 1 ? lerp(pathX, ball.x, (t - pathTime) / (1 - pathTime)) : ball.x;
       const hitY = lerp(startY, ball.y, t);
       if (hitY > court.height || hitX > court.width / 2) {
         events.push({ type: 'out' });      // over the wall or past its right end
@@ -493,15 +719,6 @@ class Physics {
         ball.vy *= 0.8;
         events.push({ type: hitY > court.redLine ? 'front' : 'low', x: hitX, y: hitY, z: court.depth });
       }
-    }
-
-    // --- Left wall ---
-    const leftX = -court.width / 2 + radius;
-    if (ball.vx < 0 && ball.x <= leftX && ball.y < court.height && ball.z < court.depth) {
-      ball.x = leftX + (leftX - ball.x) * physics.sideWallBounce;
-      ball.vx *= -physics.sideWallBounce;
-      ball.vz *= 0.97;
-      events.push({ type: 'left', x: -court.width / 2, y: ball.y, z: ball.z });
     }
 
     // --- Floor ---
@@ -534,14 +751,16 @@ class Physics {
     const ghost = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz, tempo: 1 };
     const step = 1 / 120;
     let bounces = 0;
+    let leftHits = 0;
     let time = 0;
     while (ghost.z > CONFIG.player.z && time < 4) {
       for (const event of Physics.step(ghost, step)) {
         if (event.type === 'floor') bounces++;
+        if (event.type === 'left') leftHits++; // never counted as a floor bounce
       }
       time += step;
     }
-    return { x: ghost.x, y: ghost.y, time, bounces };
+    return { x: ghost.x, y: ghost.y, time, bounces, leftHits };
   }
 
   /** Probability (0 to 1) of a deep return, depending on the impact height. */
@@ -578,11 +797,14 @@ class Physics {
     ball.vz = baseSpeed * best.factor;
 
     // Keep the arrival point between the left wall and the open side.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 8; i++) {
       const arrival = Physics.predict(ball);
       const wanted = clamp(arrival.x, -spreadX, spreadX);
       if (Math.abs(wanted - arrival.x) < 0.05) break;
-      ball.vx += (wanted - arrival.x) / arrival.time;
+      // A rebound on the left wall works like a mirror: to arrive further to
+      // the right, the ball has to leave with more speed to the LEFT.
+      const mirror = arrival.leftHits % 2 === 1 ? -1 : 1;
+      ball.vx += mirror * (wanted - arrival.x) / arrival.time;
     }
     return Physics.predict(ball);
   }
@@ -605,6 +827,7 @@ class Ball {
       tempo: 1,
       direction: 'out',       // 'out' = towards the wall, 'in' = coming back
       floorBounces: 0,
+      leftWallHits: 0,        // left-wall rebounds since the last paddle strike
       fromPlayer: false,      // false for the automatic serve
       isVolley: false,
       arrival: null           // predicted arrival point, used by the helpers
@@ -708,215 +931,255 @@ class Ball {
    Paddle moves it, swings it and places it on the screen.
    ========================================================================== */
 const PaddleArt = {
-  UNIT: 150,                 // sprite pixels for half a blade width
-  WIDTH: 2.8, HEIGHT: 4.5,   // sprite size, in those units
-  CENTER_X: 1.4, CENTER_Y: 1.55, // where the blade centre is
+  UNIT: 220,                 // sprite pixels for one blade unit
+  WIDTH: 2.3, HEIGHT: 5,     // sprite size, in those units
+  CENTER_X: 1.15, CENTER_Y: 1.6, // where the blade centre is
   cache: new Map(),
-  photos: new Map(),
 
-  /** Starts loading the optional PNG photos. Missing files are not fatal. */
-  loadPhotos(onReady) {
-    for (const model of CONFIG.paddles) {
-      if (!model.image) continue;
-      const photo = new Image();
-      photo.onload = () => {
-        this.photos.set(model.id, photo);
-        this.cache.delete(model.id);
-        onReady();
-      };
-      photo.onerror = () => console.warn(`No se pudo cargar ${model.image}; se usa el dibujo.`);
-      photo.src = model.image;
+  /**
+   * The picture of a model. Smaller copies are kept too, and the one closest
+   * to the size on the screen is used: it looks cleaner and costs less.
+   * pixelsPerUnit: size it will have on the screen. isRival: without the FR logo.
+   */
+  get(model, isRival = false, pixelsPerUnit = Infinity) {
+    const key = `${model.id}|${isRival}`;
+    if (!this.cache.has(key)) {
+      const sizes = [this.create(model, isRival)];
+      for (let i = 0; i < 2; i++) sizes.push(this.half(sizes[i]));
+      this.cache.set(key, sizes);
     }
+    const sizes = this.cache.get(key);
+    if (pixelsPerUnit <= this.UNIT / 4) return sizes[2];
+    return pixelsPerUnit <= this.UNIT / 2 ? sizes[1] : sizes[0];
   },
 
-  get(model) {
-    if (!this.cache.has(model.id)) this.cache.set(model.id, this.create(model));
-    return this.cache.get(model.id);
+  half(source) {
+    const canvas = createCanvas(source.width / 2, source.height / 2);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas;
   },
 
-  create(model) {
+  create(model, isRival) {
     const canvas = createCanvas(this.WIDTH * this.UNIT, this.HEIGHT * this.UNIT);
     const ctx = canvas.getContext('2d');
-    const photo = this.photos.get(model.id);
+    ctx.imageSmoothingQuality = 'high';
+    const toUnits = () => {
+      ctx.setTransform(this.UNIT, 0, 0, this.UNIT, this.CENTER_X * this.UNIT, this.CENTER_Y * this.UNIT);
+    };
+    // Thickness of the wood: the same outline, darker and slightly displaced
+    toUnits();
+    ctx.translate(0.035, 0.03);
+    this.bladePath(ctx);
+    ctx.fillStyle = '#3a2412';
+    ctx.fill();
+
+    const photo = model.image && Assets.get(model.image);
     if (photo) {
       // Fit the photo inside the sprite, then apply the manual adjustments.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       const fit = Math.min(canvas.width / photo.width, canvas.height / photo.height) * model.imageScale;
       const width = photo.width * fit;
       const height = photo.height * fit;
       ctx.drawImage(photo,
         (canvas.width - width) / 2 + model.imageX,
         (canvas.height - height) / 2 + model.imageY, width, height);
-      return canvas;
     }
-    ctx.scale(this.UNIT, this.UNIT);
-    ctx.translate(this.CENTER_X, this.CENTER_Y);
-    this.paint(ctx, model.art);
+    toUnits();
+    if (!photo) this.paint(ctx, model.art);
+
+    if (isRival) {
+      // Thin orange accent, inside the edge of the blade
+      ctx.save();
+      this.bladePath(ctx);
+      ctx.clip();
+      this.bladePath(ctx);
+      ctx.strokeStyle = CONFIG.colors.orange;
+      ctx.lineWidth = 0.085;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      this.paintPrints(ctx, model.prints || []);
+    }
     return canvas;
   },
 
-  /** Outline of the blade. Half its width is 1 unit. */
+  /** Ink on the wood: the grain is still visible through it. */
+  paintPrints(ctx, prints) {
+    for (const print of prints) {
+      const image = Assets.get(CONFIG.images[print.image]);
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      if (image) {
+        const height = (print.width * image.height) / image.width;
+        ctx.drawImage(image, print.x - print.width / 2, print.y - height / 2, print.width, height);
+      } else if (print.image === 'logo') {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#1a120b';
+        ctx.font = `900 ${print.width * 0.72}px ${FONT_DISPLAY}`;
+        ctx.fillText('FR', print.x, print.y);
+      }
+      ctx.restore();
+    }
+  },
+
+  /**
+   * Outline of the blade, traced from the photos of the real paddles. All the
+   * models share it, so none has a better shape for hitting. Its area is the
+   * same as in the first version of the game (4.25 square units).
+   */
   bladePath(ctx) {
     ctx.beginPath();
-    ctx.moveTo(-0.24, 1.5);
-    ctx.bezierCurveTo(-0.3, 1.15, -1, 0.85, -1, -0.08);
-    ctx.bezierCurveTo(-1, -0.88, -0.58, -1.3, 0, -1.3);
-    ctx.bezierCurveTo(0.58, -1.3, 1, -0.88, 1, -0.08);
-    ctx.bezierCurveTo(1, 0.85, 0.3, 1.15, 0.24, 1.5);
+    ctx.moveTo(-0.203, 2.052);
+    ctx.bezierCurveTo(-0.368, 1.276, -0.923, -0.439, -0.923, -0.627);
+    ctx.bezierCurveTo(-0.923, -1.274, -0.314, -1.466, 0, -1.466);
+    ctx.bezierCurveTo(0.314, -1.466, 0.923, -1.274, 0.923, -0.627);
+    ctx.bezierCurveTo(0.923, -0.439, 0.368, 1.276, 0.203, 2.052);
     ctx.closePath();
   },
 
+  /**
+   * The same outline as a list of points, for the collisions. It is obtained
+   * by "drawing" bladePath on an object that records the curves, so the
+   * hitting area always matches the picture, even if you change the shape.
+   */
+  outline() {
+    if (this.outlinePoints) return this.outlinePoints;
+    const points = [];
+    let last = [0, 0];
+    this.bladePath({
+      beginPath() {},
+      closePath() {},
+      moveTo(x, y) { last = [x, y]; points.push(last); },
+      bezierCurveTo(x1, y1, x2, y2, x, y) {
+        const from = last;
+        for (let i = 1; i <= 16; i++) {
+          const t = i / 16, u = 1 - t;
+          const mix = (a, b, c, d) => u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d;
+          points.push([mix(from[0], x1, x2, x), mix(from[1], y1, y2, y)]);
+        }
+        last = [x, y];
+      }
+    });
+    this.outlinePoints = points;
+    return points;
+  },
+
+  /** Drawing made by code, used while there is no photo. */
   paint(ctx, art) {
     const isFire = art === 'fire';
-    const isControl = art === 'control';
-    const random = seededRandom(isFire ? 7 : isControl ? 21 : 3);
+    const random = seededRandom(isFire ? 7 : art === 'control' ? 21 : 3);
+    const wood = {
+      fire: ['#d98445', '#bf6527', '#a4501b'],
+      control: ['#eccf9a', '#dcb878', '#c39a5a'],
+      classic: ['#dc9f75', '#c98659', '#b37146']
+    }[art] || ['#dc9f75', '#c98659', '#b37146'];
+    this.paintHandle(ctx, art, wood[1]);
 
-    // --- Thickness: the same outline, darker and slightly displaced ---
-    ctx.save();
-    ctx.translate(0.07, 0.05);
-    this.bladePath(ctx);
-    ctx.fillStyle = isFire ? '#3b1c08' : '#7a4c20';
-    ctx.fill();
-    ctx.restore();
-
-    // --- Blade, with everything else clipped to its outline ---
     ctx.save();
     this.bladePath(ctx);
     ctx.clip();
-    const base = ctx.createLinearGradient(-1, -1.3, 1, 1.4);
-    if (isFire) {
-      base.addColorStop(0, '#34302c');
-      base.addColorStop(1, '#141211');
-    } else {
-      base.addColorStop(0, isControl ? '#d8a86c' : '#f0c88e');
-      base.addColorStop(0.55, isControl ? '#bf8748' : '#dba662');
-      base.addColorStop(1, isControl ? '#96622d' : '#b87d3c');
-    }
+    const base = ctx.createLinearGradient(-0.9, -1.4, 0.7, 2);
+    wood.forEach((color, index) => base.addColorStop(index / 2, color));
     ctx.fillStyle = base;
-    ctx.fillRect(-1.1, -1.4, 2.2, 3);
-
-    // Wood grain: long, slightly wavy vertical lines
-    for (let i = 0; i < 46; i++) {
-      const x = -1.05 + (i / 45) * 2.1 + (random() - 0.5) * 0.05;
-      const bend = (random() - 0.5) * 0.16;
-      ctx.strokeStyle = isFire
-        ? `rgba(255, 190, 120, ${0.03 + random() * 0.06})`
-        : `rgba(92, 50, 14, ${0.08 + random() * 0.2})`;
-      ctx.lineWidth = 0.008 + random() * 0.018;
+    ctx.fillRect(-1, -1.5, 2, 3.6);
+    // Wood grain: long, slightly slanted lines
+    for (let i = 0; i < 60; i++) {
+      const x = -1.25 + (i / 59) * 2.5 + (random() - 0.5) * 0.05;
+      const bend = (random() - 0.5) * 0.1;
+      ctx.strokeStyle = `rgba(84, 40, 12, ${0.06 + random() * 0.2})`;
+      ctx.lineWidth = 0.006 + random() * 0.016;
       ctx.beginPath();
-      ctx.moveTo(x, -1.4);
-      ctx.bezierCurveTo(x + bend, -0.5, x - bend, 0.5, x + bend * 0.5, 1.6);
+      ctx.moveTo(x + 0.2, -1.5);
+      ctx.bezierCurveTo(x + 0.1 + bend, -0.4, x - bend, 0.9, x - 0.2, 2.1);
       ctx.stroke();
     }
-    // Growth rings around one off-centre knot
-    if (!isFire) {
-      for (let i = 1; i < 7; i++) {
-        ctx.strokeStyle = `rgba(92, 50, 14, ${0.2 - i * 0.022})`;
-        ctx.lineWidth = 0.014;
-        ctx.beginPath();
-        ctx.ellipse(0.5, -0.72, i * 0.035, i * 0.12, 0.05, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-
     if (isFire) this.paintFlames(ctx);
-    if (isControl) {
-      // Dark edge band and two inlaid strips
-      this.bladePath(ctx);
-      ctx.strokeStyle = '#2a1a10';
-      ctx.lineWidth = 0.26;
-      ctx.stroke();
-      ctx.fillStyle = '#2a1a10';
-      ctx.fillRect(-0.5, -1.4, 0.07, 3);
-      ctx.fillRect(0.43, -1.4, 0.07, 3);
-    }
 
-    // Soft light from the upper left
-    const shine = ctx.createRadialGradient(-0.45, -0.7, 0.05, -0.3, -0.5, 1.5);
-    shine.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
-    shine.addColorStop(0.5, 'rgba(255, 255, 255, 0.05)');
-    shine.addColorStop(1, 'rgba(0, 0, 0, 0.2)');
-    ctx.fillStyle = shine;
-    ctx.fillRect(-1.1, -1.4, 2.2, 3);
-    ctx.restore();
-
+    // Black band that protects the edge
     this.bladePath(ctx);
-    ctx.strokeStyle = isFire ? '#ff8a2a' : '#6b4019';
-    ctx.lineWidth = 0.035;
+    ctx.strokeStyle = art === 'control' ? '#241a12' : '#17191c';
+    ctx.lineWidth = isFire ? 0.06 : art === 'control' ? 0.11 : 0.16;
     ctx.stroke();
-
-    // --- FR brand ---
-    const ink = isFire ? '#ffffff' : '#2b1a0d';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = ink;
-    ctx.font = `900 0.74px ${FONT_DISPLAY}`;
-    ctx.fillText('FR', 0, -0.2);
-    ctx.font = `700 0.135px ${FONT_DISPLAY}`;
-    ctx.fillText('FRONTON RACKET', 0, 0.26);
-
-    this.paintHandle(ctx, isFire);
+    // Soft light from the upper left
+    const shine = ctx.createRadialGradient(-0.4, -0.9, 0.05, -0.2, -0.5, 2.4);
+    shine.addColorStop(0, 'rgba(255, 255, 255, 0.2)');
+    shine.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
+    shine.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+    ctx.fillStyle = shine;
+    ctx.fillRect(-1, -1.5, 2, 3.6);
+    ctx.restore();
   },
 
+  /** As in the real paddle: black paint on top, with tongues of bare wood. */
   paintFlames(ctx) {
-    // Three layers, from the back (dark orange) to the front (yellow)
-    const layers = [
-      { color: '#d63a00', height: 1 },
-      { color: '#ff6b00', height: 0.72 },
-      { color: '#ffb52e', height: 0.42 }
-    ];
-    const tips = [0.9, 1.5, 1.05, 1.75, 1.2, 1.6, 0.95]; // height of each tongue
-    for (const layer of layers) {
-      const step = 2.2 / tips.length;
-      ctx.fillStyle = layer.color;
-      ctx.beginPath();
-      ctx.moveTo(-1.1, 1.6);
-      ctx.lineTo(-1.1, 0.75);
-      tips.forEach((tip, index) => {
-        const left = -1.1 + index * step;
-        const top = 1.05 - tip * layer.height;
-        ctx.bezierCurveTo(left + step * 0.05, lerp(0.75, top, 0.5), left + step * 0.75, lerp(0.75, top, 0.6), left + step * 0.45, top);
-        ctx.bezierCurveTo(left + step * 1.15, lerp(0.75, top, 0.6), left + step * 0.75, lerp(0.75, top, 0.2), left + step, 0.75);
-      });
-      ctx.lineTo(1.1, 1.6);
-      ctx.closePath();
-      ctx.fill();
+    ctx.fillStyle = '#262d31';
+    ctx.beginPath();
+    ctx.moveTo(-1, 0.45);
+    ctx.lineTo(-1, -1.6);
+    ctx.lineTo(1, -1.6);
+    ctx.lineTo(1, 0.1);
+    ctx.lineTo(0.76, 0.1);
+    // Pairs of points: tip of a wooden tongue, then the dip of black paint
+    const tongues = [[0.66, -0.98, 0.62, -0.5], [0.44, -1.22, 0.4, -0.78], [0.16, -1.3, 0.24, -0.46],
+      [-0.1, -1.18, -0.12, -0.46], [-0.36, -1.02, -0.42, -0.44], [-0.6, -0.9, -0.52, -0.3],
+      [-0.7, -0.42, -0.46, -0.06], [-0.66, -0.12, -0.5, 0.2]];
+    let from = [0.76, 0.1];
+    for (const [tipX, tipY, dipX, dipY] of tongues) {
+      ctx.quadraticCurveTo(from[0] + 0.04, lerp(from[1], tipY, 0.6), tipX, tipY);
+      ctx.quadraticCurveTo(tipX + 0.12, lerp(tipY, dipY, 0.45), dipX, dipY);
+      from = [dipX, dipY];
     }
+    ctx.closePath();
+    ctx.fill();
   },
 
-  paintHandle(ctx, isFire) {
-    const top = 1.36, bottom = 2.72, half = 0.225;
-    const grip = ctx.createLinearGradient(-half, 0, half, 0);
-    grip.addColorStop(0, '#2d2a28');
-    grip.addColorStop(0.35, '#4a4643');
-    grip.addColorStop(1, '#0d0c0c');
+  /** Black tape, suede grip and the wooden end. */
+  paintHandle(ctx, art, wood) {
+    const half = 0.193, top = 1.98, grip = 2.3, butt = 3.12, bottom = 3.3;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(-half, top, half * 2, bottom - top);
-    ctx.fillStyle = grip;
-    ctx.fill();
+    ctx.moveTo(-half, top);
+    ctx.lineTo(half, top);
+    ctx.lineTo(half, 3);
+    ctx.lineTo(0.212, bottom);
+    ctx.lineTo(-0.212, bottom);
+    ctx.lineTo(-half, 3);
+    ctx.closePath();
     ctx.clip();
-    // Diagonal grip tape
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
-    ctx.lineWidth = 0.03;
-    for (let y = top - 0.2; y < bottom + 0.3; y += 0.17) {
+    ctx.fillStyle = wood;
+    ctx.fillRect(-1, top, 2, 2);
+    ctx.fillStyle = art === 'control' ? '#54514e' : '#7c90a0';
+    ctx.fillRect(-1, grip, 2, butt - grip);
+    ctx.fillStyle = '#1d1f21';
+    ctx.fillRect(-1, top, 2, grip - top);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.lineWidth = 0.018;
+    for (let y = grip + 0.1; y <= butt; y += 0.135) {
       ctx.beginPath();
-      ctx.moveTo(-half, y + 0.16);
-      ctx.lineTo(half, y);
+      ctx.moveTo(-half, y - 0.03);
+      ctx.lineTo(half, y + 0.02);
       ctx.stroke();
     }
+    const round = ctx.createLinearGradient(-half, 0, half, 0);
+    round.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+    round.addColorStop(0.35, 'rgba(255, 255, 255, 0.1)');
+    round.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
+    ctx.fillStyle = round;
+    ctx.fillRect(-1, top, 2, 2);
     ctx.restore();
-    // Orange ring and butt cap
-    ctx.fillStyle = isFire ? '#ffb52e' : CONFIG.colors.orange;
-    ctx.fillRect(-half - 0.02, top - 0.04, half * 2 + 0.04, 0.09);
-    ctx.fillStyle = '#1a1817';
-    ctx.beginPath();
-    ctx.ellipse(0, bottom, half + 0.05, 0.1, 0, 0, Math.PI * 2);
-    ctx.fill();
   }
 };
 
 class Paddle {
   constructor(model) {
+    this.planeZ = this.prevPlaneZ = CONFIG.player.z; // depth where it moves
+    this.tilt = -0.42;                               // resting angle
+    this.label = '';                                 // word printed on the blade (rival)
+    this.labelSide = 1;
+    this.labelFade = 1;
     this.setModel(model);
     this.reset();
   }
@@ -933,7 +1196,9 @@ class Paddle {
     this.lean = 0;
     this.swingTime = 0;   // time left in which the swing can hit the ball
     this.cooldown = 0;
+    this.queuedSwing = 0; // time left to remember a click made too soon
     this.animation = 1;   // swing drawing progress: 0 = start, 1 = finished
+    this.prevPose = this.pose();
   }
 
   get isSwinging() { return this.swingTime > 0; }
@@ -944,10 +1209,99 @@ class Paddle {
     this.targetY = clamp(y, minY, maxY);
   }
 
-  /** Starts a swing. Returns false while the previous one is recovering. */
+  /**
+   * Where the blade is right now. Drawing and collisions both use this, so
+   * what the player sees is exactly what can hit the ball.
+   */
+  pose() {
+    const { swingForward, bladeSize } = CONFIG.player;
+    const swing = Math.sin(this.animation * Math.PI); // 0 -> 1 -> 0
+    return {
+      x: this.x,
+      y: this.y,
+      z: this.planeZ + swing * swingForward,
+      angle: this.tilt + this.lean + swing * 0.75,
+      squeeze: 1 - swing * 0.2, // narrower = turning in 3D
+      size: bladeSize * this.model.play.blade
+    };
+  }
+
+  /**
+   * Places a ball position on the blade, as the player sees it: it follows
+   * the line of sight from the camera to the ball until the plane of the
+   * blade. The unit is half a blade width and (0, 0) is the blade centre.
+   * With follow = null there is no line of sight and the real position is
+   * used: that is the case of the rival, who does not look through the camera.
+   */
+  static toBlade(position, pose, follow) {
+    const { camera, physics } = CONFIG;
+    const cameraX = pose.x * (follow || 0);
+    const closeness = follow === null ? 1 : (pose.z - camera.z) / Math.max(0.2, position.z - camera.z);
+    const dx = (cameraX + (position.x - cameraX) * closeness - pose.x) / pose.size;
+    const dy = -(camera.y + (position.y - camera.y) * closeness - pose.y) / pose.size;
+    const cos = Math.cos(pose.angle), sin = Math.sin(pose.angle);
+    return {
+      x: (dx * cos + dy * sin) / pose.squeeze, // undo the rotation of the blade
+      y: dy * cos - dx * sin,
+      dx, dy,                                  // without undoing it, for aiming
+      radius: (physics.ballRadius * closeness) / pose.size
+    };
+  }
+
+  /** The blade outline, enlarged by the tolerance. */
+  hitShape(assisted) {
+    const scale = 1 + (assisted ? CONFIG.player.assistTolerance : CONFIG.player.hitTolerance);
+    return PaddleArt.outline().map(([x, y]) => [x * scale, y * scale]);
+  }
+
+  /**
+   * Swept collision. Checks the whole path of the ball during the last step,
+   * seen from the moving blade: the old ball position is compared with the
+   * old blade, and the new one with the new blade. Nothing can slip between.
+   * Returns { inZone, inReach, offsetX, offsetY }.
+   */
+  sweep(ball, follow, assisted) {
+    const { zoneFront, zoneBack } = CONFIG.player;
+    const front = this.planeZ + zoneFront, back = this.planeZ - zoneBack;
+    const result = { inZone: false, inReach: false, offsetX: 0, offsetY: 0 };
+    if (ball.z > front || Math.max(ball.prevZ, ball.z) < back) return result;
+    result.inZone = true;
+
+    // Use only the part of the path that is inside the depth window.
+    const travelled = ball.prevZ - ball.z;
+    const from = travelled > 0 ? clamp((ball.prevZ - front) / travelled, 0, 1) : 0;
+    const to = travelled > 0 ? clamp((ball.prevZ - back) / travelled, 0, 1) : 1;
+    const first = Paddle.toBlade({ x: ball.prevX, y: ball.prevY, z: ball.prevZ }, this.prevPose, follow);
+    const last = Paddle.toBlade(ball, this.pose(), follow);
+    const at = (t) => ({
+      x: lerp(first.x, last.x, t), y: lerp(first.y, last.y, t),
+      dx: lerp(first.dx, last.dx, t), dy: lerp(first.dy, last.dy, t)
+    });
+    const a = at(from), b = at(to);
+    const radius = Math.max(first.radius, last.radius);
+    result.inReach = pathToPolygon(a, b, this.hitShape(assisted)) <= radius;
+
+    // Contact point from -1 to 1 (0 = centre), used to aim the shot
+    const offsetX = b.dx / (1.1 + radius);
+    const offsetY = -b.dy / (1.43 + radius);
+    const length = Math.max(1, Math.hypot(offsetX, offsetY));
+    result.offsetX = offsetX / length;
+    result.offsetY = offsetY / length;
+    return result;
+  }
+
+  /**
+   * Starts a swing. While the previous one is recovering the click is not
+   * lost: it is remembered for a moment (swingBuffer) and used afterwards.
+   */
   swing() {
-    if (this.cooldown > 0) return false;
-    this.swingTime = CONFIG.player.swingWindow;
+    const { swingWindow, swingBuffer } = CONFIG.player;
+    if (this.cooldown > 0) {
+      this.queuedSwing = swingBuffer;
+      return false;
+    }
+    this.queuedSwing = 0;
+    this.swingTime = swingWindow + swingBuffer;
     this.cooldown = CONFIG.player.swingCooldown;
     this.animation = 0;
     return true;
@@ -956,19 +1310,20 @@ class Paddle {
   /** The ball was hit: close the swing so that it counts only once. */
   contact() {
     this.swingTime = 0;
+    this.queuedSwing = 0;
     this.cooldown = 0.12;
     this.animation = Math.max(this.animation, 0.35);
   }
 
-  /** Effective hitting radius in metres, always larger than the drawing. */
-  hitRadius(assisted) {
-    const { hitRadius, assistRadius } = CONFIG.player;
-    return hitRadius * this.model.play.radius * (assisted ? assistRadius : 1);
-  }
-
-  update(dt) {
+  /**
+   * Returns true when a remembered click has just started a swing.
+   * During a countdown the paddle can move, but its swing stays frozen.
+   */
+  update(dt, isSwingFrozen = false) {
+    this.prevPose = this.pose();
     this.prevX = this.x;
     this.prevY = this.y;
+    this.prevPlaneZ = this.planeZ;
     // Exponential smoothing: covers a fixed share of the distance per second.
     const amount = 1 - Math.exp(-this.model.play.follow * dt);
     this.x += (this.targetX - this.x) * amount;
@@ -979,33 +1334,72 @@ class Paddle {
     this.vy += ((this.y - this.prevY) / dt - this.vy) * smooth;
     this.lean += (clamp(this.vx * 0.035, -0.3, 0.3) - this.lean) * smooth;
 
+    // The word runs along the blade, which leans to one side. When it leans to
+    // the other, the word turns around too, so it is never upside down.
+    this.labelFade = Math.min(1, this.labelFade + dt * 7);
+    if (this.tilt * this.labelSide < -0.43) {
+      this.labelSide = -this.labelSide;
+      this.labelFade = 0.35;
+    }
+
+    if (isSwingFrozen) return false;
     this.swingTime = Math.max(0, this.swingTime - dt);
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.animation = Math.min(1, this.animation + dt / CONFIG.player.swingAnimation);
+
+    const wasQueued = this.queuedSwing > 0;
+    this.queuedSwing = Math.max(0, this.queuedSwing - dt);
+    return wasQueued && this.cooldown === 0 && this.swing();
   }
 
   draw(ctx, camera, alpha, opacity) {
     const x = lerp(this.prevX, this.x, alpha);
     const y = lerp(this.prevY, this.y, alpha);
-    const swing = Math.sin(this.animation * Math.PI); // 0 -> 1 -> 0
-    const screen = camera.project(x, y, CONFIG.player.z + swing * 0.5);
-    const size = CONFIG.player.bladeSize * this.model.play.blade * screen.scale;
-    const scale = size / PaddleArt.UNIT;
-
+    const pose = this.pose();
+    const planeZ = lerp(this.prevPlaneZ, this.planeZ, alpha);
+    const screen = camera.project(x, y, pose.z - this.planeZ + planeZ);
+    const size = pose.size * screen.scale;
     // Soft shadow on the floor
-    const ground = camera.project(x, 0, CONFIG.player.z + 0.7);
+    const ground = camera.project(x, 0, planeZ + (this.planeZ === CONFIG.player.z ? 0.7 : 0));
     ctx.fillStyle = `rgba(0, 0, 0, ${clamp(0.42 - y * 0.08, 0.14, 0.42)})`;
     ctx.beginPath();
     ctx.ellipse(ground.x, ground.y, size * (1 + y * 0.12), size * 0.24, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const sprite = PaddleArt.get(this.model);
+    const sprite = PaddleArt.get(this.model, Boolean(this.label), size * camera.pixelRatio);
     ctx.save();
     ctx.globalAlpha = opacity;
     ctx.translate(screen.x, screen.y);
-    ctx.rotate(-0.42 + this.lean + swing * 0.75);
-    ctx.scale(scale * (1 - swing * 0.2), scale); // narrower = turning in 3D
-    ctx.drawImage(sprite, -PaddleArt.CENTER_X * PaddleArt.UNIT, -PaddleArt.CENTER_Y * PaddleArt.UNIT);
+    ctx.rotate(pose.angle);
+    ctx.scale(size * pose.squeeze, size); // from here on, in blade units
+    ctx.drawImage(sprite, -PaddleArt.CENTER_X, -PaddleArt.CENTER_Y, PaddleArt.WIDTH, PaddleArt.HEIGHT);
+    if (this.label) this.drawLabel(ctx, opacity);
+    ctx.restore();
+  }
+
+  /**
+   * Prints the word on the blade. It is called with the canvas already moved,
+   * rotated and scaled for the paddle, so the word follows all its movements.
+   */
+  drawLabel(ctx, opacity) {
+    const { y, length } = this.model.label || { y: 0.1, length: 1.9 };
+    ctx.save();
+    ctx.translate(0, y);
+    ctx.rotate((-this.labelSide * Math.PI) / 2); // along the blade
+    // The text is written at 100 px and then reduced, because browsers round
+    // the widths of very small letters.
+    ctx.font = `900 100px ${FONT_DISPLAY}`;
+    const fit = Math.min(length / ctx.measureText(this.label).width, 0.0082);
+    ctx.scale(fit, fit);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = 'rgba(255, 238, 210, 0.5)'; // faint edge, like a burnt engraving
+    ctx.fillStyle = 'rgba(18, 11, 6, 0.94)';
+    ctx.globalAlpha = opacity * this.labelFade;
+    ctx.strokeText(this.label, 0, 4);
+    ctx.fillText(this.label, 0, 4);
     ctx.restore();
   }
 }
@@ -1019,12 +1413,35 @@ class Court {
   constructor() {
     const { depth, nearEdge } = CONFIG.court;
     this.length = depth - nearEdge;
-    this.frontTexture = this.createFrontWall(true);
+    this.paintBrand();
     this.plainTexture = this.createFrontWall(false); // used behind the menus
     this.sideTexture = this.createSideWall();
     this.floorTexture = this.createFloor();
     this.sky = null;
     this.vignette = null;
+  }
+
+  /** The front wall of the matches. Its text depends on the language. */
+  paintBrand() {
+    this.frontTexture = this.createFrontWall(true);
+    const logo = Assets.get(CONFIG.images.logo);
+    if (logo) this.printLogo(logo);
+  }
+
+  /**
+   * The official logo has just loaded: print it on the finished wall, in its
+   * own black, between the text and the red line. A dark mark also makes the
+   * light ball easier to see.
+   */
+  printLogo(logo) {
+    const { width: w, height: h } = this.frontTexture;
+    const ctx = this.frontTexture.getContext('2d');
+    const logoWidth = w * 0.195;
+    const logoHeight = (logoWidth * logo.height) / logo.width;
+    ctx.globalAlpha = 0.66;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(logo, (w - logoWidth) / 2, h * 0.535, logoWidth, logoHeight);
+    ctx.globalAlpha = 1;
   }
 
   createFrontWall(withBrand) {
@@ -1065,7 +1482,7 @@ class Court {
       ctx.fillRect(w * 0.07, h * 0.415, w * 0.86, 9);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
       ctx.font = `600 46px ${FONT_DISPLAY}`;
-      ctx.fillText('Paletas artesanales · Montevideo, Uruguay', w / 2, h * 0.49, w * 0.8);
+      ctx.fillText(t('promo.wall'), w / 2, h * 0.49, w * 0.8);
     }
 
     // Marks left by the ball
@@ -1414,16 +1831,20 @@ class Court {
    10. EFFECTS: particles, floating numbers and screen shake
    ========================================================================== */
 class Effects {
-  constructor() { this.clear(); }
+  constructor() {
+    this.isLight = false; // fewer particles, on slow devices
+    this.clear();
+  }
 
   clear() {
     this.particles = [];
+    this.wallRings = [];
     this.numbers = [];
     this.shakeAmount = 0;
   }
 
   impact(x, y, z, color, count) {
-    const total = prefersReducedMotion() ? Math.ceil(count / 3) : count;
+    const total = prefersReducedMotion() || this.isLight ? Math.ceil(count / 3) : count;
     for (let i = 0; i < total; i++) {
       this.particles.push({
         x, y, z,
@@ -1437,6 +1858,16 @@ class Effects {
     }
     // Upper limit: old particles are dropped, memory never keeps growing.
     if (this.particles.length > 140) this.particles.splice(0, this.particles.length - 140);
+  }
+
+  /** Dust and a faint ring on the surface of the left wall. strength: 0 to 1. */
+  sideWallImpact(x, y, z, strength) {
+    const first = this.particles.length;
+    this.impact(x + 0.03, y, z, '#cfe0d4', Math.round(5 + strength * 7));
+    // The dust flies away from the wall, towards the court.
+    for (const p of this.particles.slice(first)) p.vx = Math.abs(p.vx) * 0.8 + 0.2;
+    this.wallRings.push({ x: x + 0.01, y, z, strength, age: 0 });
+    if (this.wallRings.length > 6) this.wallRings.shift();
   }
 
   number(text, x, y, z, color, size = 1) {
@@ -1457,10 +1888,32 @@ class Effects {
       p.z += p.vz * dt;
     }
     this.particles = this.particles.filter((p) => p.life > 0);
+    for (const ring of this.wallRings) ring.age += dt;
+    this.wallRings = this.wallRings.filter((ring) => ring.age < 0.35);
     for (const n of this.numbers) n.age += dt;
     this.numbers = this.numbers.filter((n) => n.age < 1);
     this.shakeAmount *= Math.exp(-11 * dt);
     if (this.shakeAmount < 0.1) this.shakeAmount = 0;
+  }
+
+  /** The ring lies on the wall, so its points are projected one by one. */
+  drawWallRings(ctx, camera) {
+    for (const ring of this.wallRings) {
+      const progress = ring.age / 0.35;
+      const radius = prefersReducedMotion() ? 0.2 : 0.12 + progress * 0.32;
+      ctx.globalAlpha = (1 - progress) * (0.3 + ring.strength * 0.35);
+      ctx.strokeStyle = CONFIG.colors.white;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i <= 20; i++) {
+        const angle = (i / 20) * Math.PI * 2;
+        const point = camera.project(ring.x, Math.max(0, ring.y + Math.sin(angle) * radius), ring.z + Math.cos(angle) * radius);
+        if (i === 0) ctx.moveTo(point.x, point.y);
+        else ctx.lineTo(point.x, point.y);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   drawParticles(ctx, camera) {
@@ -1559,7 +2012,9 @@ class InputManager {
       }
       return;
     }
-    if (this.drag) {
+    // A "primary" touch means that no other finger was on the screen, so any
+    // drag still open belongs to a finger that left without telling us.
+    if (this.drag && !event.isPrimary) {
       this.game.requestSwing(); // a second finger anywhere also swings
       return;
     }
@@ -1578,15 +2033,19 @@ class InputManager {
     }
     const drag = this.drag;
     if (!drag || drag.id !== event.pointerId) return;
-    // Touch is RELATIVE: the paddle moves as much as the finger does, so the
-    // finger never has to cover the ball.
     const { camera, paddle } = this.game;
     const dx = event.clientX - drag.lastX;
     const dy = event.clientY - drag.lastY;
     drag.lastX = event.clientX;
     drag.lastY = event.clientY;
     drag.distance += Math.hypot(dx, dy);
-    const sensitivity = 1.25;
+    const { mode, sensitivity, offsetY } = CONFIG.touch;
+    if (mode === 'absolute') {
+      this.moveToPointer(event, offsetY);
+      return;
+    }
+    // Relative: the paddle moves as much as the finger does, so the finger
+    // never has to cover the paddle or the ball.
     paddle.setTarget(
       paddle.targetX + (dx * sensitivity) / (camera.paddleScale * (1 - camera.follow)),
       paddle.targetY - (dy * sensitivity) / camera.paddleScale
@@ -1601,9 +2060,9 @@ class InputManager {
     if (wasTap && event.type === 'pointerup') this.game.requestSwing();
   }
 
-  moveToPointer(event) {
+  moveToPointer(event, offsetY = 0) {
     const rect = this.canvas.getBoundingClientRect();
-    const point = this.game.camera.screenToPaddle(event.clientX - rect.left, event.clientY - rect.top);
+    const point = this.game.camera.screenToPaddle(event.clientX - rect.left, event.clientY - rect.top - offsetY);
     this.game.paddle.setTarget(point.x, point.y);
   }
 
@@ -1612,10 +2071,18 @@ class InputManager {
     const { game } = this;
     game.audio.unlock();
 
+    if (event.code === 'F3') { // collision debug view
+      event.preventDefault();
+      if (!event.repeat) game.toggleDebug();
+    }
     if (event.code === 'KeyM' && !event.repeat) game.toggleSound();
+    // event.repeat is true while a key is held down: those events are ignored.
     if ((event.code === 'KeyP' || event.code === 'Escape') && !event.repeat) {
-      if (game.state === 'playing') game.pause();
-      else if (game.state === 'paused') game.resume();
+      this.togglePause(event.code === 'Escape');
+    }
+    if (game.state === 'paused' && event.repeat) {
+      event.preventDefault(); // a held Space or Enter must not press a button
+      return;
     }
 
     if (game.state === 'playing') {
@@ -1642,6 +2109,20 @@ class InputManager {
     }
   }
 
+  /** Only during a match: in the menus these keys do nothing. */
+  togglePause(isEscape) {
+    const { game } = this;
+    if (game.state === 'playing') {
+      game.pause();
+    } else if (game.state === 'paused') {
+      // In fullscreen the browser uses Escape to leave it. That same key
+      // press must not also resume the match.
+      const isLeavingFullscreen = isEscape &&
+        (game.isFullscreen() || performance.now() - game.fullscreenExitTime < 500);
+      if (!isLeavingFullscreen) game.resume();
+    }
+  }
+
   /** Moves the paddle while the arrow keys are held down. */
   applyKeys(dt) {
     if (this.keys.size === 0) return;
@@ -1658,7 +2139,11 @@ class InputManager {
    ========================================================================== */
 class ShareManager {
   static text(result) {
-    return CONFIG.brand.shareMessage.replace('{score}', result.score);
+    const { modeId, duel, mode } = result;
+    if (duel) return t(duel.hasWon ? 'share.duelWon' : 'share.duelLost', { player: duel.player, bot: duel.bot });
+    // Practice is about consistency, so it talks about the best streak
+    const count = modeId === 'training' ? result.longestRally : result.score;
+    return t(`share.${modeId}`, { count, seconds: mode.duration });
   }
 
   static whatsappLink(message) {
@@ -1727,16 +2212,16 @@ class ShareManager {
 
     // Selected paddle
     ctx.save();
-    ctx.translate(815, 520);
-    ctx.rotate(0.24);
+    ctx.translate(838, 452);
+    ctx.rotate(0.2);
     ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
     ctx.shadowBlur = 40;
     ctx.shadowOffsetX = 20;
     ctx.shadowOffsetY = 26;
-    const zoom = 1.24;
+    const unit = 168; // pixels for one blade unit
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(PaddleArt.get(result.paddle),
-      -PaddleArt.CENTER_X * PaddleArt.UNIT * zoom, -PaddleArt.CENTER_Y * PaddleArt.UNIT * zoom,
-      PaddleArt.WIDTH * PaddleArt.UNIT * zoom, PaddleArt.HEIGHT * PaddleArt.UNIT * zoom);
+      -PaddleArt.CENTER_X * unit, -PaddleArt.CENTER_Y * unit, PaddleArt.WIDTH * unit, PaddleArt.HEIGHT * unit);
     ctx.restore();
 
     ctx.textAlign = 'left';
@@ -1748,27 +2233,65 @@ class ShareManager {
     };
     write('FRONTON RACKET', 70, 130, 62, 800, colors.white, 600);
     write('CHALLENGE', 66, 232, 112, 900, colors.orange, 620);
-    write(String(result.score), 62, 600, 290, 900, colors.white, 500);
-    write('puntos', 74, 672, 60, 600, colors.white);
-    write(result.modeName, 74, 790, 44, 700, colors.white, 480);
-    write(`Paleta ${result.paddle.name}`, 74, 848, 40, 500, '#e6dccb', 480);
-    write(`Peloteo más largo: ${result.longestRally}`, 74, 904, 40, 500, '#e6dccb', 480);
-    write('¿Podés superar mi récord?', 70, 1152, 78, 850, colors.white, 940);
-    write('Del juego virtual a la cancha real.', 72, 1218, 40, 500, '#d9a566', 940);
-    write(CONFIG.brand.website.replace('https://', ''), 72, 1286, 38, 700, colors.orange, 940);
+    // Practice is about consistency, so its card shows the best streak
+    const isPractice = result.modeId === 'training';
+    const amount = isPractice ? result.longestRally : result.score;
+    write(String(amount), 62, 600, 290, 900, colors.white, 500);
+    write(t(isPractice ? 'card.streak' : 'card.returns', { count: amount }), 74, 672, 60, 600, colors.white, 480);
+    write(t(`modes.${result.modeId}.name`), 74, 790, 44, 700, colors.white, 480);
+    write(t('card.paddle', { name: result.paddle.name }), 74, 848, 40, 500, '#e6dccb', 480);
+    write(isPractice ? t('card.points', { count: result.score }) : t('card.longestRally', { count: result.longestRally }), 74, 904, 40, 500, '#e6dccb', 480);
+    write(t(`card.questions.${result.modeId}`), 70, 1152, 78, 850, colors.white, 940);
+    write(t('common.slogan'), 72, 1218, 40, 500, '#d9a566', 940);
+    write(CONFIG.brand.website.replace('https://', ''), 72, 1286, 38, 700, colors.orange, 760);
+
+    // Official logo, in black on a white plate as it was designed
+    const logo = Assets.get(CONFIG.images.logo);
+    if (logo) {
+      const plate = 124, inner = 100;
+      const height = (inner * logo.height) / logo.width;
+      ctx.fillStyle = colors.white;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(1010 - plate, 1312 - plate, plate, plate, 18);
+      else ctx.rect(1010 - plate, 1312 - plate, plate, plate);
+      ctx.fill();
+      ctx.drawImage(logo, 1010 - plate / 2 - inner / 2, 1312 - plate / 2 - height / 2, inner, height);
+    }
     return canvas;
+  }
+
+  /**
+   * The scorecard as a PNG file. When index.html is opened with a double click,
+   * browsers refuse to export a canvas that contains pictures: in that case
+   * it is painted again with the drawings made by code.
+   */
+  static async scorecardBlob(result) {
+    const paint = () => new Promise((resolve) => {
+      ShareManager.createScorecard(result).toBlob(resolve, 'image/png');
+    });
+    try {
+      return await paint();
+    } catch (error) {
+      Assets.isEnabled = false;
+      PaddleArt.cache.clear();
+      try {
+        return await paint();
+      } finally {
+        Assets.isEnabled = true;
+        PaddleArt.cache.clear();
+      }
+    }
   }
 
   /** Returns true when the image was generated and the download started. */
   static async downloadScorecard(result) {
     try {
-      const canvas = ShareManager.createScorecard(result);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      const blob = await ShareManager.scorecardBlob(result);
       if (!blob) return false;
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `fronton-racket-${result.score}-puntos.png`;
+      link.download = t('card.fileName', { score: result.score });
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -1793,25 +2316,40 @@ class UIManager {
     this.armTimer = 0;
     this.elements = {
       hud: $('#hud'), countdown: $('#countdown'), message: $('#message'),
-      timeBox: $('#hudTimeBox'), livesBox: $('#hudLivesBox'),
-      assist: $('#assistToggle'), shareStatus: $('#shareStatus'), shareText: $('#shareText')
+      timeBox: $('#hudTimeBox'),
+      sound: $('#soundToggle'), shareStatus: $('#shareStatus'), shareText: $('#shareText'),
+      arcadeStats: $('#arcadeStats'), scoreboard: $('#scoreboard')
     };
+    this.lastMessage = null; // text over the court: { key, values }
     this.buildPromos();
+    this.buildLanguagePickers();
     this.buildModes();
+    this.buildDuelLevels();
     this.buildPaddles();
-    this.buildScoringRules();
     this.setupLinks();
+    // A logo that cannot be loaded leaves no broken-image icon
+    document.querySelectorAll('img.logo').forEach((image) => {
+      const hide = () => { image.hidden = true; };
+      if (image.complete && !image.naturalWidth) hide();
+      else image.addEventListener('error', hide);
+    });
 
     // One listener handles every button that has a data-action attribute.
     document.addEventListener('click', (event) => {
       const button = event.target.closest('[data-action]');
       if (button) this.onAction(button);
     });
-    this.elements.assist.checked = game.storage.data.assist;
-    this.elements.assist.addEventListener('change', (event) => {
-      game.storage.set('assist', event.target.checked);
-    });
+    // The same switch is in the mode selection and in the settings
+    const assistToggles = document.querySelectorAll('[data-assist-toggle]');
+    const updateAssist = () => assistToggles.forEach((toggle) => { toggle.checked = game.storage.data.assist; });
+    assistToggles.forEach((toggle) => toggle.addEventListener('change', () => {
+      game.storage.set('assist', toggle.checked);
+      updateAssist();
+    }));
+    updateAssist();
+    this.elements.sound.addEventListener('change', () => game.toggleSound());
     this.updateSound(game.storage.data.sound);
+    updateInterfaceLanguage();
   }
 
   onAction(button) {
@@ -1822,10 +2360,16 @@ class UIManager {
       paddle: () => game.selectPaddle(button.dataset.paddle),
       pause: () => game.pause(),
       resume: () => game.resume(),
-      restart: () => game.startMatch(game.modeId),
+      duel: () => game.startMatch('duel', button.dataset.level),
+      'duel-levels': () => {
+        game.quitToMenu();
+        this.show('duel');
+      },
+      restart: () => game.startMatch(game.modeId, game.duelLevel),
       finish: () => game.finishMatch(),
       quit: () => game.quitToMenu(),
       sound: () => game.toggleSound(),
+      language: () => setLanguage(button.dataset.language),
       share: () => this.share(),
       'share-whatsapp': () => ShareManager.shareOnWhatsApp(game.lastResult),
       'download-card': () => this.downloadCard()
@@ -1844,6 +2388,58 @@ class UIManager {
     return element;
   }
 
+  /** An element whose text follows the language (see updateInterfaceLanguage). */
+  makeText(tag, className, key, values) {
+    const element = this.make(tag, className, t(key, values));
+    this.setKey(element, key, values);
+    return element;
+  }
+
+  /** Changes the text of an element for another one of translations.js. */
+  setKey(element, key, values) {
+    element.dataset.i18n = key;
+    if (values) element.dataset.i18nValues = JSON.stringify(values);
+    else delete element.dataset.i18nValues;
+    element.textContent = t(key, values);
+  }
+
+  /** "Español | English", with one button for each language available. */
+  buildLanguagePickers() {
+    const globe = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z"/></svg>';
+    document.querySelectorAll('[data-language-picker]').forEach((slot) => {
+      const picker = this.make('div', 'language-picker');
+      picker.setAttribute('role', 'group');
+      picker.dataset.i18nAttr = 'aria-label:settings.language';
+      picker.innerHTML = globe;
+      for (const [id, { languageName }] of Object.entries(TRANSLATIONS)) {
+        const button = this.make('button', '', languageName);
+        button.type = 'button';
+        button.lang = id;
+        button.dataset.action = 'language';
+        button.dataset.language = id;
+        picker.appendChild(button);
+      }
+      slot.appendChild(picker);
+    });
+  }
+
+  /**
+   * The language has changed. updateInterfaceLanguage() has already written the
+   * elements with data-i18n; here go the texts that depend on the game. The
+   * match, the scores and the animations are not touched.
+   */
+  onLanguageChange() {
+    this.setupLinks();
+    this.updateSound(this.game.audio.enabled);
+    if (this.lastMessage) this.elements.message.textContent = t(this.lastMessage.key, this.lastMessage.values);
+    const { currentScreen } = this;
+    const { lastResult } = this.game;
+    if (currentScreen && currentScreen.id === 'screen-records') this.updateRecords();
+    if (currentScreen && currentScreen.id === 'screen-over') this.fillResult(lastResult);
+    if (currentScreen && currentScreen.id === 'screen-duel-over') this.fillDuelResult(lastResult);
+    this.forgetOverlays();
+  }
+
   buildPromos() {
     const template = $('#promoTemplate');
     document.querySelectorAll('[data-promo]').forEach((slot) => {
@@ -1852,29 +2448,59 @@ class UIManager {
   }
 
   setupLinks() {
-    const { website, paddlesMessage, learnMessage } = CONFIG.brand;
+    const { website, courtsMap } = CONFIG.brand;
     const links = {
       website,
-      whatsappPaddles: ShareManager.whatsappLink(paddlesMessage),
-      whatsappLearn: ShareManager.whatsappLink(learnMessage)
+      courtsMap,
+      whatsappPaddles: ShareManager.whatsappLink(t('promo.paddlesMessage')),
+      whatsappLearn: ShareManager.whatsappLink(t('promo.learnMessage'))
     };
     document.querySelectorAll('[data-link]').forEach((anchor) => {
       anchor.href = links[anchor.dataset.link];
       anchor.target = '_blank';
-      anchor.rel = 'noopener';
+      anchor.rel = anchor.dataset.link === 'courtsMap' ? 'noopener noreferrer' : 'noopener';
     });
   }
 
   buildModes() {
     const list = $('#modeList');
-    for (const [id, mode] of Object.entries(CONFIG.modes)) {
+    for (const id of Object.keys(CONFIG.modes)) {
       const card = this.make('button', 'mode-card');
       card.type = 'button';
       card.dataset.action = 'mode';
       card.dataset.mode = id;
-      const best = this.make('span', 'mode-best', 'Récord');
-      best.appendChild(this.make('strong', '', '0'));
-      card.append(this.make('b', '', mode.name), this.make('small', '', mode.description), best);
+      card.append(this.makeText('b', '', `modes.${id}.name`), this.makeText('small', '', `modes.${id}.description`), this.makeBest('hud.best'));
+      list.appendChild(card);
+    }
+    list.firstElementChild.dataset.primary = '';
+
+    // The match against the rival first asks for the difficulty
+    const duel = this.make('button', 'mode-card');
+    duel.type = 'button';
+    duel.dataset.action = 'open';
+    duel.dataset.target = 'duel';
+    const { points, lead } = CONFIG.duel;
+    duel.append(this.makeText('b', '', 'modes.duel.name'), this.makeText('small', '', 'modes.duel.description', { points }), this.makeBest('hud.wins'));
+    list.appendChild(duel);
+    this.setKey($('#duelRules'), 'levels.rules', { points, lead });
+    this.setKey($('#helpDuelWin'), 'help.duelWin', { points });
+  }
+
+  /** The number on the right of a card, with its label. */
+  makeBest(key) {
+    const best = this.make('span', 'mode-best');
+    best.append(this.makeText('span', '', key), this.make('strong', '', '0'));
+    return best;
+  }
+
+  buildDuelLevels() {
+    const list = $('#duelList');
+    for (const id of Object.keys(CONFIG.duel.levels)) {
+      const card = this.make('button', 'mode-card');
+      card.type = 'button';
+      card.dataset.action = 'duel';
+      card.dataset.level = id;
+      card.append(this.makeText('b', '', `levels.${id}.name`), this.makeText('small', '', `levels.${id}.description`), this.makeBest('levels.wonMatches'));
       list.appendChild(card);
     }
     list.firstElementChild.dataset.primary = '';
@@ -1882,25 +2508,24 @@ class UIManager {
 
   buildPaddles() {
     const list = $('#paddleList');
-    const labels = { power: 'Potencia', control: 'Control', agility: 'Maniobrabilidad' };
     for (const model of CONFIG.paddles) {
       const card = this.make('button', 'paddle-card');
       card.type = 'button';
       card.dataset.action = 'paddle';
       card.dataset.paddle = model.id;
       const name = this.make('span', 'paddle-name', model.name);
-      name.appendChild(this.make('i', '', 'Elegida'));
+      name.appendChild(this.makeText('i', '', 'paddles.selected'));
       const bars = this.make('span', 'stat-bars');
-      for (const [key, label] of Object.entries(labels)) {
+      for (const key of ['power', 'control', 'agility']) {
         const bar = this.make('span', 'stat-bar');
         const track = this.make('i');
         track.style.setProperty('--value', `${model.stats[key]}%`);
-        bar.append(this.make('span', '', label), this.make('span', '', model.stats[key]), track);
+        bar.append(this.makeText('span', '', `paddles.${key}`), this.make('span', '', model.stats[key]), track);
         bars.appendChild(bar);
       }
-      const preview = createCanvas(320, 420);
+      const preview = createCanvas(340, 480);
       preview.setAttribute('aria-hidden', 'true');
-      card.append(preview, name, this.make('span', 'paddle-desc', model.description), bars);
+      card.append(preview, name, this.makeText('span', 'paddle-desc', `paddles.descriptions.${model.id}`), bars);
       list.appendChild(card);
     }
     this.drawPaddlePreviews();
@@ -1912,30 +2537,21 @@ class UIManager {
       const model = CONFIG.paddles.find((item) => item.id === card.dataset.paddle);
       const canvas = $('canvas', card);
       const ctx = canvas.getContext('2d');
-      const zoom = 0.6 * model.play.blade;
+      const unit = 79 * model.play.blade; // pixels for one blade unit
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.save();
-      ctx.translate(120, 142);
-      ctx.rotate(-0.5);
+      // Centred by the middle of the whole paddle, handle included
+      ctx.translate(canvas.width / 2 - 4, canvas.height / 2 - 6);
+      ctx.rotate(-0.26);
       ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
       ctx.shadowBlur = 16;
       ctx.shadowOffsetX = 8;
       ctx.shadowOffsetY = 12;
-      ctx.scale(zoom, zoom);
-      ctx.drawImage(PaddleArt.get(model), -PaddleArt.CENTER_X * PaddleArt.UNIT, -PaddleArt.CENTER_Y * PaddleArt.UNIT);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(PaddleArt.get(model, false, unit),
+        -PaddleArt.CENTER_X * unit, -(PaddleArt.CENTER_Y + 0.9) * unit, PaddleArt.WIDTH * unit, PaddleArt.HEIGHT * unit);
       ctx.restore();
     });
-  }
-
-  buildScoringRules() {
-    const { validReturn, volley, streakEvery, streakBonusStep, streakBonusMax } = CONFIG.scoring;
-    const rules = [
-      `${validReturn} puntos por cada devolución válida.`,
-      `${volley} puntos más si le pegás de volea.`,
-      `Cada ${streakEvery} golpes seguidos, un bono que empieza en ${streakBonusStep} y sube hasta ${streakBonusMax}.`,
-      `Cada ${CONFIG.difficulty.returnsPerLevel} devoluciones subís de nivel y la pelota va más rápido.`
-    ];
-    rules.forEach((rule) => $('#scoringRules').appendChild(this.make('li', '', rule)));
   }
 
   /* ----- Screens ----- */
@@ -1950,12 +2566,15 @@ class UIManager {
     });
     this.currentScreen = name ? $(`#screen-${name}`) : null;
     if (name === 'modes') this.updateModes();
+    if (name === 'duel') this.updateModes();
     if (name === 'records') this.updateRecords();
+    // A match against the rival has no result until someone wins
+    if (name === 'pause') $('#finishButton').hidden = Boolean(this.game.match.duel);
     if (document.activeElement) document.activeElement.blur();
     if (!this.currentScreen) return;
 
     this.currentScreen.scrollTop = 0;
-    if (name === 'over') {
+    if (name === 'over' || name === 'duel-over') {
       // Ignore input briefly, so the last swing does not press a button.
       const screen = this.currentScreen;
       this.isArming = true;
@@ -1986,7 +2605,12 @@ class UIManager {
 
   updateModes() {
     document.querySelectorAll('.mode-card').forEach((card) => {
-      $('strong', card).textContent = this.game.storage.data.records[card.dataset.mode];
+      const { records, duel } = this.game.storage.data;
+      const { mode, level } = card.dataset;
+      let value = records[mode];
+      if (level) value = `${duel[level].won} / ${duel[level].played}`;
+      else if (!mode) value = Object.values(duel).reduce((total, stats) => total + stats.won, 0);
+      $('strong', card).textContent = value;
     });
   }
 
@@ -2005,74 +2629,109 @@ class UIManager {
   }
 
   updateRecords() {
-    const { records, longestRally, gamesPlayed } = this.game.storage.data;
+    const { records, duel, longestRally, gamesPlayed } = this.game.storage.data;
     this.fillList($('#recordsList'), [
-      ...Object.entries(CONFIG.modes).map(([id, mode]) => [mode.name, records[id]]),
-      ['Peloteo más largo', longestRally],
-      ['Partidas jugadas', gamesPlayed]
+      ...Object.keys(CONFIG.modes).map((id) => [t(`modes.${id}.name`), records[id]]),
+      [t('hud.longestRally'), longestRally],
+      ...Object.keys(CONFIG.duel.levels).map((id) => [
+        t('records.duel', { level: t(`levels.${id}.name`) }), t('records.duelValue', duel[id])
+      ]),
+      [t('records.gamesPlayed'), gamesPlayed]
+    ]);
+  }
+
+  fillResult(result) {
+    this.setKey($('#overTitle'), result.mode.duration ? 'results.timeUp' : 'results.title');
+    $('#overScore').textContent = result.score;
+    this.setKey($('#overUnit'), 'results.points', { count: result.score });
+    $('#newRecord').hidden = !result.isRecord;
+    this.fillList($('#overStats'), [
+      [t('hud.best'), result.best],
+      [t('hud.longestRally'), result.longestRally],
+      [t('results.mode'), t(`modes.${result.modeId}.name`)],
+      [t('results.paddle'), result.paddle.name]
     ]);
   }
 
   showResult(result) {
-    $('#overTitle').textContent = result.mode.duration ? '¡Tiempo!' : 'Fin del partido';
-    $('#overScore').textContent = result.score;
-    $('#newRecord').hidden = !result.isRecord;
-    this.fillList($('#overStats'), [
-      ['Mejor puntaje', result.best],
-      ['Peloteo más largo', result.longestRally],
-      ['Devoluciones válidas', result.returns],
-      ['Modo', result.modeName],
-      ['Paleta', result.paddle.name]
-    ]);
+    this.fillResult(result);
     this.elements.shareStatus.textContent = '';
     this.elements.shareText.hidden = true;
     this.show('over');
   }
 
+  fillDuelResult(result) {
+    const { hasWon, player, bot, levelId, time, stats } = result.duel;
+    this.setKey($('#duelOverTitle'), hasWon ? 'duel.won' : 'duel.lost');
+    $('#duelOverPlayer').textContent = player;
+    $('#duelOverBot').textContent = bot;
+    this.fillList($('#duelOverStats'), [
+      [t('results.duration'), MatchManager.formatTime(time)],
+      [t('results.duelLongestRally'), result.longestRally],
+      [t('results.returns'), stats.returns],
+      [t('results.volleys'), stats.volleys],
+      [t('results.errors'), stats.errors],
+      [t('results.paddle'), result.paddle.name],
+      [t('results.rivalLevel'), t(`levels.${levelId}.name`)]
+    ]);
+  }
+
+  showDuelResult(result) {
+    this.fillDuelResult(result);
+    this.show('duel-over');
+    this.shareElements().status.textContent = '';
+    this.shareElements().text.hidden = true;
+  }
+
   /* ----- Sharing ----- */
+
+  /** Each results screen has its own status line and text box. */
+  shareElements() {
+    return { status: $('.share-status', this.currentScreen), text: $('.share-text', this.currentScreen) };
+  }
 
   async share() {
     const result = this.game.lastResult;
+    const { status, text } = this.shareElements();
     const outcome = await ShareManager.share(result);
-    const messages = {
-      shared: '¡Gracias por compartir!',
-      copied: 'Texto copiado. Pegalo donde quieras compartirlo.',
-      manual: 'No se pudo copiar solo. Copiá este texto:',
-      cancelled: ''
-    };
-    this.elements.shareStatus.textContent = messages[outcome];
-    this.elements.shareText.hidden = outcome !== 'manual';
+    status.textContent = outcome === 'cancelled' ? '' : t(`share.${outcome}`);
+    text.hidden = outcome !== 'manual';
     if (outcome === 'manual') {
-      this.elements.shareText.value = `${ShareManager.text(result)}\n${window.location.href}`;
-      this.elements.shareText.select();
+      text.value = `${ShareManager.text(result)}\n${window.location.href}`;
+      text.select();
     }
   }
 
   async downloadCard() {
     const done = await ShareManager.downloadScorecard(this.game.lastResult);
-    this.elements.shareStatus.textContent = done
-      ? 'Imagen descargada.'
-      : 'No se pudo crear la imagen en este navegador.';
+    this.elements.shareStatus.textContent = t(done ? 'share.downloaded' : 'share.downloadFailed');
   }
 
   /* ----- In-game information ----- */
 
   updateSound(enabled) {
     document.body.classList.toggle('is-muted', !enabled);
+    this.elements.sound.checked = enabled;
     document.querySelectorAll('[data-sound-label]').forEach((button) => {
-      button.textContent = enabled ? 'Sonido: activado' : 'Sonido: silenciado';
+      button.textContent = t(enabled ? 'settings.soundOn' : 'settings.soundOff');
     });
     document.querySelectorAll('.icon-btn[data-action="sound"]').forEach((button) => {
-      button.setAttribute('aria-label', enabled ? 'Silenciar sonido' : 'Activar sonido');
+      button.setAttribute('aria-label', t(enabled ? 'settings.mute' : 'settings.unmute'));
     });
   }
 
   setPlaying(isPlaying, mode) {
     document.body.classList.toggle('is-playing', isPlaying);
+    const isDuel = Boolean(this.game.match.duel);
+    document.body.classList.toggle('is-duel', isPlaying && isDuel);
+    this.elements.arcadeStats.hidden = isDuel;
+    this.elements.scoreboard.hidden = !isDuel;
     this.elements.hud.hidden = !isPlaying;
+    this.forgetOverlays();
     if (mode) {
-      this.elements.timeBox.hidden = !mode.duration;
-      this.elements.livesBox.hidden = Boolean(mode.duration);
+      document.querySelectorAll('[data-hud]').forEach((item) => {
+        item.hidden = !(mode.hud || []).includes(item.dataset.hud);
+      });
       this.hudValues = {};
     }
     if (!isPlaying) this.setCountdown('');
@@ -2085,10 +2744,27 @@ class UIManager {
     $(`#${id}`).textContent = value;
   }
 
+  updateDuelHud(match, status) {
+    const { duel } = match;
+    this.setText('duelPlayer', duel.score.player);
+    this.setText('duelBot', duel.score.bot);
+    this.setText('duelStatus', status.text);
+    if (this.hudValues.duelSide !== status.side || this.hudValues.duelServer !== duel.server) {
+      this.hudValues.duelSide = status.side;
+      this.hudValues.duelServer = duel.server;
+      this.elements.scoreboard.dataset.side = status.side;
+      this.elements.scoreboard.dataset.server = duel.server;
+    }
+  }
+
   updateHud(match) {
+    if (match.duel) {
+      this.updateDuelHud(match, this.game.duelStatus());
+      return;
+    }
     this.setText('hudScore', match.score);
-    this.setText('hudLevel', match.level);
     this.setText('hudStreak', match.streak);
+    this.setText('hudBestStreak', match.longestRally);
     this.setText('hudBest', Math.max(match.best, match.score));
     if (match.mode.duration) {
       const seconds = Math.ceil(match.timeLeft);
@@ -2104,7 +2780,7 @@ class UIManager {
     const box = $('#hudLives');
     if (match.mode.lives === null) {
       box.textContent = '∞';
-      box.setAttribute('aria-label', 'Ilimitadas');
+      box.setAttribute('aria-label', t('hud.unlimited'));
       return;
     }
     box.setAttribute('aria-label', String(match.lives));
@@ -2128,21 +2804,369 @@ class UIManager {
     if (text) this.animate(countdown, 'pop');
   }
 
-  message(text, kind = '') {
+  /** key: text of translations.js. kind: only changes the colour. */
+  message(key, kind = '', values = {}) {
     const { message } = this.elements;
-    message.textContent = text;
+    this.lastMessage = { key, values };
+    message.textContent = t(key, values);
     message.className = `message ${kind ? `is-${kind}` : ''}`;
     this.animate(message, 'flash');
+    this.forgetOverlays();
+  }
+
+  /** Their places on the screen will be measured again when needed. */
+  forgetOverlays() { this.overlays = null; }
+
+  /**
+   * Scoreboard, messages and buttons turn see-through while the ball or the
+   * paddle is behind them. spots: [{ x, y, radius }] in screen pixels.
+   */
+  revealCourt(spots) {
+    if (!this.overlays) {
+      const { arcadeStats, scoreboard, message } = this.elements;
+      this.overlays = [arcadeStats, scoreboard, message, $('.hud-buttons'), $('#swingBtn')]
+        .map((element) => ({ element, box: element.getBoundingClientRect() }))
+        .filter(({ box }) => box.width > 0);
+    }
+    for (const overlay of this.overlays) {
+      const { box, element } = overlay;
+      const isCovering = spots.some(({ x, y, radius }) => (
+        x + radius > box.left && x - radius < box.right && y + radius > box.top && y - radius < box.bottom));
+      element.classList.toggle('is-see-through', isCovering);
+    }
   }
 
   clearMessage() {
+    this.lastMessage = null;
     this.elements.message.textContent = '';
     this.elements.message.className = 'message';
   }
 }
 
 /* ==========================================================================
-   14. GAME
+   14. MATCH MANAGER
+   The rules of "Partido individual": score, serve, turns and statistics.
+   It only keeps the numbers; it does not draw, move or play sounds.
+   The two sides are called 'player' (the person) and 'bot' (the rival).
+   ========================================================================== */
+class MatchManager {
+  constructor(levelId) {
+    this.levelId = levelId;
+    this.level = CONFIG.duel.levels[levelId];
+    this.score = { player: 0, bot: 0 };
+    this.server = Math.random() < 0.5 ? 'player' : 'bot';
+    this.turn = null;          // who must hit the ball now (null = nobody)
+    this.lastHitter = null;
+    this.isServe = false;
+    this.isVolley = false;
+    this.rally = 0;
+    this.longestRally = 0;
+    this.time = 0;             // seconds played, without the pauses
+    this.lastReason = '';      // key of translations.js
+    this.stats = { returns: 0, volleys: 0, errors: 0 };
+  }
+
+  static other(side) { return side === 'player' ? 'bot' : 'player'; }
+
+  tick(dt) { this.time += dt; }
+
+  startRally() {
+    this.rally = 0;
+    this.turn = null;
+    this.lastHitter = null;
+  }
+
+  /** A paddle touched the ball: from now on only the other side may hit it. */
+  ballStruck(side, isServe, isVolley) {
+    this.lastHitter = side;
+    this.turn = MatchManager.other(side);
+    this.isServe = isServe;
+    this.isVolley = isVolley;
+  }
+
+  /** The shot reached the front wall above the red line. */
+  shotLanded() {
+    if (this.isServe) return;
+    this.rally++;
+    this.longestRally = Math.max(this.longestRally, this.rally);
+    if (this.lastHitter !== 'player') return;
+    this.stats.returns++;
+    if (this.isVolley) this.stats.volleys++;
+  }
+
+  /**
+   * Gives the point and the next serve to the winner of the rally.
+   * hitterAtFault: true = bad shot; false = the receiver did not return it.
+   */
+  endRally(hitterAtFault, reason) {
+    const loser = hitterAtFault ? this.lastHitter : this.turn;
+    const winner = MatchManager.other(loser);
+    if (loser === 'player' && hitterAtFault) this.stats.errors++;
+    this.score[winner]++;
+    this.server = winner;
+    this.turn = null;
+    this.lastReason = reason;
+    return winner;
+  }
+
+  /** The side that has won the match, or null. */
+  get winner() {
+    const { player, bot } = this.score;
+    const { points, lead } = CONFIG.duel;
+    if (Math.max(player, bot) < points || Math.abs(player - bot) < lead) return null;
+    return player > bot ? 'player' : 'bot';
+  }
+
+  /** True when the next point can finish the match. */
+  get isMatchPoint() {
+    const { player, bot } = this.score;
+    const { points, lead } = CONFIG.duel;
+    return Math.max(player, bot) >= points - 1 && Math.abs(player - bot) >= lead - 1;
+  }
+
+  /** Minutes and seconds, for example 2:05. */
+  static formatTime(seconds) {
+    return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+  }
+}
+
+/* ==========================================================================
+   15. BOT PLAYER
+   The virtual rival. It plays with the same rules as a person:
+     - It SEES the ball with a delay (reaction) and some error.
+     - It RUNS with limited speed and acceleration; it never teleports.
+     - It HITS only when its blade really touches the ball (Paddle.sweep).
+   It only reads the ball. The ball changes when the Game accepts the hit.
+   There are no setTimeout calls: all its clocks advance inside update(), so a
+   pause freezes them and leaving the match discards them.
+   ========================================================================== */
+class BotPlayer {
+  constructor(level) {
+    this.level = level;
+    this.paddle = new Paddle(CONFIG.paddles.find((model) => model.id === level.paddle) || CONFIG.paddles[0]);
+    this.paddle.label = CONFIG.duel.label;
+    const { home } = CONFIG.duel.bot;
+    this.x = this.prevX = home.x;
+    this.z = this.prevZ = home.z;
+    this.vx = 0;
+    this.vz = 0;
+    this.side = 1;          // side of the court where it waits: 1 right, -1 left
+    this.arm = { x: 0.45, y: 1.2 };
+    this.forget();
+    this.placePaddle();
+    this.paddle.x = this.paddle.prevX = this.paddle.targetX;
+    this.paddle.y = this.paddle.prevY = this.paddle.targetY;
+    this.paddle.prevPlaneZ = this.paddle.planeZ;
+    this.paddle.prevPose = this.paddle.pose();
+  }
+
+  /** Forgets the current ball. */
+  forget() {
+    this.reaction = 0;
+    this.planDelay = 0;
+    this.plan = null;
+    this.error = { x: 0, y: 0 };
+    this.mistake = null;
+    this.prefersVolley = false;
+  }
+
+  /** Bell-shaped random number: small values are common, large ones rare. */
+  static gaussian() {
+    return (Math.random() + Math.random() + Math.random() + Math.random() - 2) * Math.sqrt(3);
+  }
+
+  /**
+   * Something new happened with the ball. The bot will only realise after its
+   * reaction time. isNewBall: the rival has just hit it (otherwise the ball
+   * has just come off the front wall, and the bot corrects its first idea).
+   */
+  notice(isNewBall) {
+    const { reaction, positionError, mistakeChance, volleyChance } = this.level;
+    if (isNewBall) {
+      this.forget();
+      // The same misjudgement lasts for the whole shot, as with a person.
+      this.error = {
+        x: BotPlayer.gaussian() * positionError,
+        y: BotPlayer.gaussian() * positionError
+      };
+      if (Math.random() < mistakeChance) {
+        this.mistake = Math.random() < 0.5 ? 'miss' : 'fault';
+        if (this.mistake === 'miss') this.error.x += (Math.random() < 0.5 ? -1 : 1) * randomBetween(0.7, 1.1);
+      }
+      this.prefersVolley = Math.random() < volleyChance;
+    }
+    this.reaction = randomBetween(reaction[0], reaction[1]) / 1000;
+  }
+
+  /* ----- Seeing: where will the ball be? ----- */
+
+  /**
+   * Follows a copy of the ball with the real physics (gravity, floor, walls)
+   * and returns the positions where it could be hit legally.
+   */
+  static trace(ball) {
+    const ghost = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz, tempo: 1 };
+    const step = 1 / 120;
+    const points = [];
+    let isReturning = ball.direction === 'in';
+    let bounces = isReturning ? ball.floorBounces : 0;
+    for (let i = 1; i < 480; i++) {
+      for (const event of Physics.step(ghost, step)) {
+        if (event.type === 'front') isReturning = true;
+        else if (event.type === 'low' || event.type === 'out') return points; // a fault: let it go
+        else if (event.type === 'floor') bounces++;
+      }
+      if (bounces > 1 || (bounces === 1 && !isReturning) || ghost.z < CONFIG.duel.bot.minZ - 0.1) break;
+      if (isReturning && i % 3 === 0) {
+        points.push({ x: ghost.x, y: ghost.y, z: ghost.z, time: i * step, bounces });
+      }
+    }
+    return points;
+  }
+
+  /** Chooses the most comfortable place it can reach in time. */
+  choosePlan(ball) {
+    const { minZ, maxZ, forward, hand, comfortZ } = CONFIG.duel.bot;
+    const { speed, acceleration } = this.level;
+    let best = null;
+    for (const point of BotPlayer.trace(ball)) {
+      if (point.z < minZ || point.z > maxZ || point.y < 0.4 || point.y > 2.5) continue;
+      const distance = Math.hypot(point.x - hand - this.x, point.z - forward - this.z);
+      const travel = Math.max(0, distance - 0.35);
+      const needed = travel / speed + (travel > 0 ? (0.5 * speed) / acceleration : 0);
+      const spare = point.time / ball.tempo - needed;
+      let cost = Math.abs(point.z - comfortZ) * 0.35 + Math.abs(point.y - 1.25) * 0.8;
+      if ((point.bounces === 0) !== this.prefersVolley) cost += 1.5;
+      if (this.plan) cost += Math.abs(point.z - this.plan.z) * 0.8; // do not change its mind
+      if (spare < 0.08) cost += 20 - spare * 10;                     // too far: last resort
+      if (!best || cost < best.cost) best = { x: point.x, y: point.y, z: point.z, cost };
+    }
+    return best;
+  }
+
+  /* ----- Moving ----- */
+
+  /**
+   * role: 'receive' = it must return the ball; 'wait' = the person plays;
+   *       'serve' = it is going to serve; 'rest' = between points.
+   * clearX: where the person will hit, so the bot steps out of the way.
+   */
+  update(dt, role, ball, clearX) {
+    const { home, hand, forward } = CONFIG.duel.bot;
+    this.prevX = this.x;
+    this.prevZ = this.z;
+
+    if (role === 'receive') {
+      this.reaction -= dt;
+      this.planDelay -= dt;
+      if (this.reaction <= 0 && this.planDelay <= 0) {
+        this.planDelay = 0.1;
+        this.plan = this.choosePlan(ball) || this.plan;
+      }
+    } else if (clearX !== null && Math.abs(clearX - this.x) < 1.4) {
+      this.side = clearX > 0 ? -1 : 1;
+    }
+
+    let goalX = home.x * this.side;
+    let goalZ = home.z;
+    let armX = 0.45, armY = 1.2;
+    if (role === 'receive') {
+      goalX = this.x;
+      goalZ = this.z;
+      if (this.plan) {
+        goalX = this.plan.x - hand;
+        goalZ = this.plan.z - forward;
+        armX = this.plan.x + this.error.x - this.x;
+        armY = this.plan.y + this.error.y;
+      }
+    } else if (role === 'serve') {
+      goalX = 0.6;
+    }
+    this.walk(dt, goalX, goalZ);
+    this.moveArm(dt, armX, armY);
+    this.paddle.update(dt);
+    this.placePaddle();
+  }
+
+  /** Runs towards a place: speeds up, and brakes in time to stop there. */
+  walk(dt, goalX, goalZ) {
+    const { speed, acceleration } = this.level;
+    const { width } = CONFIG.court;
+    const dx = clamp(goalX, -width / 2 + 0.4, width / 2 - 0.3) - this.x;
+    const dz = goalZ - this.z;
+    const distance = Math.hypot(dx, dz);
+    const wanted = distance < 0.02 ? 0 : Math.min(speed, Math.sqrt(2 * acceleration * distance) * 0.9, distance / dt);
+    const wantedX = distance ? (dx / distance) * wanted : 0;
+    const wantedZ = distance ? (dz / distance) * wanted : 0;
+    const changeX = wantedX - this.vx;
+    const changeZ = wantedZ - this.vz;
+    const change = Math.hypot(changeX, changeZ);
+    const share = change > 0 ? Math.min(1, (acceleration * dt) / change) : 0;
+    this.vx += changeX * share;
+    this.vz += changeZ * share;
+    this.x += this.vx * dt;
+    this.z += this.vz * dt;
+  }
+
+  /** The arm has a limited length and a limited speed too. */
+  moveArm(dt, x, y) {
+    const { armLeft, armRight, armSpeed } = CONFIG.duel.bot;
+    const dx = clamp(x, -armLeft, armRight) - this.arm.x;
+    const dy = clamp(y, CONFIG.player.minY, 2.5) - this.arm.y;
+    const distance = Math.hypot(dx, dy);
+    const share = distance > 0 ? Math.min(1, (armSpeed * dt) / distance) : 0;
+    this.arm.x += dx * share;
+    this.arm.y += dy * share;
+    // The handle always points towards the body
+    const tilt = (this.arm.x >= 0 ? 1 : -1) * lerp(1.45, 0.5, clamp((this.arm.y - 0.5) / 1.7, 0, 1));
+    this.paddle.tilt += (tilt - this.paddle.tilt) * (1 - Math.exp(-9 * dt));
+  }
+
+  placePaddle() {
+    this.paddle.planeZ = this.z + CONFIG.duel.bot.forward;
+    this.paddle.setTarget(this.x + this.arm.x, this.arm.y);
+  }
+
+  /* ----- Hitting ----- */
+
+  /** Decides where to send the ball: { x, y } on the front wall and a speed. */
+  chooseShot(opponentX, contact) {
+    const { leftWallChance, angledChance, shotError, shotSpeed } = this.level;
+    const { court } = CONFIG;
+    let x = randomBetween(-1.4, 1.4);
+    let y = randomBetween(1.9, 3.4);
+    const choice = Math.random();
+    if (choice < leftWallChance) {
+      // Beyond the left wall: the ball rebounds there on its way
+      x = -court.width / 2 - randomBetween(1.2, 3.2);
+    } else if (choice < leftWallChance + angledChance) {
+      x = (opponentX > 0 ? -1 : 1) * randomBetween(1.8, 3.2); // away from the person
+    }
+    // A contact far from the centre of the blade is less precise
+    const error = shotError * (0.7 + Math.hypot(contact.offsetX, contact.offsetY) * 0.6);
+    x += BotPlayer.gaussian() * error;
+    y += BotPlayer.gaussian() * error * 0.7;
+    if (this.mistake === 'fault') {
+      if (Math.random() < 0.7) y = randomBetween(0.45, 0.92);
+      else x = court.width / 2 + randomBetween(0.3, 1.2);
+    }
+    return { x, y, speed: CONFIG.physics.ballSpeed * randomBetween(shotSpeed[0], shotSpeed[1]) };
+  }
+
+  /* ----- Drawing ----- */
+
+  /**
+   * The rival is seen only as its paddle. Its body (x, z, arm) still exists for
+   * the calculations, but it is never drawn. While the person plays, the paddle
+   * is see-through so that it does not hide the ball.
+   */
+  draw(ctx, camera, alpha, isItsTurn) {
+    this.paddle.draw(ctx, camera, alpha, isItsTurn ? 1 : 0.66);
+  }
+}
+
+/* ==========================================================================
+   16. GAME
    state: 'menu' | 'playing' | 'paused' | 'over'
    phase (inside a match):
      'serve'  -> short wait, then the ball is served automatically
@@ -2165,21 +3189,47 @@ class Game {
 
     this.state = 'menu';
     this.modeId = 'survival';
+    this.duelLevel = Object.keys(CONFIG.duel.levels)[0];
+    this.bot = null;              // only exists during "Partido individual"
+    this.isResumeCountdown = false;
     this.lastResult = null;
+    this.debug = false;        // F3 shows the collision shapes
+    this.lastContact = null;   // only for that view
     this.frameId = 0;
     this.accumulator = 0;
     this.lastTime = 0;
+    this.fullscreenExitTime = -Infinity;
+    this.quality = 0;             // position in CONFIG.performance.pixelRatios
+    this.canLowerQuality = CONFIG.performance.adaptive;
+    this.resetFrameClock();
 
     this.ui = new UIManager(this);
     this.input = new InputManager(this, this.canvas, $('#swingBtn'));
-    PaddleArt.loadPhotos(() => this.ui.drawPaddlePreviews());
+    Assets.load((path) => this.onImageReady(path));
+    onLanguageChange(() => {
+      this.ui.onLanguageChange();
+      this.court.paintBrand();
+      this.render(1); // the picture may be frozen (pause, results)
+    });
 
+    // The observer also notices the address bar of phones appearing or hiding
     window.addEventListener('resize', () => this.resize());
+    if (window.ResizeObserver) new ResizeObserver(() => this.resize()).observe(this.canvas);
+    window.matchMedia('(orientation: portrait)').addEventListener('change', () => {
+      if (this.input.isTouch) this.pause(); // nobody loses a point while turning the phone
+    });
     window.addEventListener('pointerdown', () => this.audio.unlock());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.pause();
     });
     window.addEventListener('blur', () => this.pause());
+    for (const type of ['fullscreenchange', 'webkitfullscreenchange']) {
+      document.addEventListener(type, () => {
+        if (this.isFullscreen()) return;
+        this.fullscreenExitTime = performance.now();
+        this.pause();
+      });
+    }
 
     this.frame = this.frame.bind(this);
     this.startDemo();
@@ -2192,17 +3242,64 @@ class Game {
     return CONFIG.paddles.find((model) => model.id === this.storage.data.paddle);
   }
 
-  resize() {
+  onImageReady(path) {
+    PaddleArt.cache.clear();
+    if (path === CONFIG.images.logo) this.court.printLogo(Assets.get(path));
+    this.ui.drawPaddlePreviews();
+    this.render(1); // the picture may be frozen (pause, results)
+  }
+
+  /** Adapts the picture to the screen. Positions and physics are in metres. */
+  resize(isForced = false) {
     const width = Math.max(1, this.canvas.clientWidth);
     const height = Math.max(1, this.canvas.clientHeight);
     // Sharp image on high-density screens, limited to 2x for performance.
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const ratio = Math.min(window.devicePixelRatio || 1, CONFIG.performance.pixelRatios[this.quality]);
+    this.ui.forgetOverlays();
+    if (!isForced && width === this.camera.width && height === this.camera.height && ratio === this.pixelRatio) return;
     this.canvas.width = Math.round(width * ratio);
     this.canvas.height = Math.round(height * ratio);
-    this.pixelRatio = ratio;
+    this.pixelRatio = this.camera.pixelRatio = ratio;
     this.camera.resize(width, height);
     this.court.resize(this.camera);
     this.render(1);
+  }
+
+  /* ----- Slow devices ----- */
+
+  resetFrameClock() {
+    this.frameAverage = 1 / 60;
+    this.frameAverageBefore = 0;
+    this.frameClock = 0;
+  }
+
+  /**
+   * Every few seconds, if the frames are slow, the picture loses sharpness.
+   * If that did not help, the limit is not the drawing (for example a phone
+   * saving battery), so the sharpness comes back and it does not try again.
+   */
+  watchSpeed(elapsed) {
+    if (!this.canLowerQuality) return;
+    const { pixelRatios, slowFrame } = CONFIG.performance;
+    this.frameAverage += (elapsed - this.frameAverage) * 0.03;
+    this.frameClock += elapsed;
+    if (this.frameClock < 3) return;
+    this.frameClock = 0;
+    if (this.frameAverageBefore && this.frameAverage > this.frameAverageBefore * 0.9) {
+      this.canLowerQuality = false;
+      this.setQuality(0);
+    } else if (this.frameAverage > slowFrame && this.quality < pixelRatios.length - 1) {
+      this.frameAverageBefore = this.frameAverage;
+      this.setQuality(this.quality + 1);
+    } else {
+      this.frameAverageBefore = 0;
+    }
+  }
+
+  setQuality(quality) {
+    this.quality = quality;
+    this.effects.isLight = quality > 0;
+    this.resize();
   }
 
   /* ----- Main loop ----- */
@@ -2231,8 +3328,25 @@ class Game {
       this.step(step);
     }
     this.effects.update(elapsed);
-    if (this.state === 'playing') this.ui.updateHud(this.match);
+    const isPlaying = this.state === 'playing';
+    if (isPlaying) this.ui.updateHud(this.match);
     this.render(clamp(this.accumulator / step, 0, 1));
+    if (isPlaying) {
+      this.revealCourt();
+      this.watchSpeed(elapsed);
+    }
+  }
+
+  /** Tells the interface where the ball and the player's paddle are. */
+  revealCourt() {
+    const { ball, camera, paddle } = this;
+    const blade = camera.project(paddle.x, paddle.y, paddle.planeZ);
+    const spots = [{ x: blade.x, y: blade.y, radius: CONFIG.player.bladeSize * paddle.model.play.blade * blade.scale }];
+    if (this.phase === 'rally' && ball.z > 0) {
+      const place = camera.project(ball.x, ball.y, ball.z);
+      spots.push({ x: place.x, y: place.y, radius: ball.radiusOnScreen(place) + 4 });
+    }
+    this.ui.revealCourt(spots);
   }
 
   /* ----- Starting, pausing and finishing ----- */
@@ -2242,7 +3356,8 @@ class Game {
       mode, isDemo,
       score: 0, returns: 0, streak: 0, longestRally: 0,
       level: 1, lives: mode.lives, timeLeft: mode.duration || 0,
-      best: isDemo ? 0 : this.storage.data.records[this.modeId],
+      best: isDemo ? 0 : this.storage.data.records[this.modeId] || 0,
+      duel: null,                 // a MatchManager in "Partido individual"
       recordAnnounced: false,
       saved: false
     };
@@ -2250,17 +3365,25 @@ class Game {
 
   startDemo() {
     this.match = this.createMatch({ ...CONFIG.modes.training, tempo: 0.85 }, true);
+    this.bot = null;
     this.paddle.reset();
     this.effects.clear();
     this.countdown = 0;
     this.prepareServe(0.6);
   }
 
-  startMatch(modeId) {
-    if (!CONFIG.modes[modeId]) return;
+  startMatch(modeId, levelId) {
+    const isDuel = modeId === 'duel' && Boolean(CONFIG.duel.levels[levelId]);
+    if (!CONFIG.modes[modeId] && !isDuel) return;
     this.saveAbandonedMatch();
     this.modeId = modeId;
-    this.match = this.createMatch(CONFIG.modes[modeId], false);
+    this.match = this.createMatch(isDuel ? this.duelMode(levelId) : CONFIG.modes[modeId], false);
+    this.bot = null;
+    if (isDuel) {
+      this.duelLevel = levelId;
+      this.match.duel = new MatchManager(levelId);
+      this.bot = new BotPlayer(this.match.duel.level);
+    }
     this.paddle.setModel(this.selectedPaddle());
     this.paddle.reset();
     this.effects.clear();
@@ -2268,12 +3391,34 @@ class Game {
     this.ui.clearMessage();
     this.prepareServe(0.25);
     this.play(3, 0.75);
+    if (isDuel) this.announceServe();
   }
 
-  /** Enters the playing state with a countdown (also after a pause). */
-  play(beats, beatLength) {
+  /** Describes a difficulty level with the same fields as the other modes. */
+  duelMode(levelId) {
+    const { tempo, tempoMax, rallyGain, spreadX } = CONFIG.duel.levels[levelId];
+    return {
+      lives: null, duration: null, alwaysAssist: false,
+      tempo, tempoMax, tempoStep: 0, rallyGain, spreadX, spreadStep: 0
+    };
+  }
+
+  isFullscreen() {
+    return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  /**
+   * Enters the playing state with a countdown (also after a pause). The ball,
+   * the score and the phase of the match are not touched here.
+   */
+  play(beats, beatLength, isResume = false) {
     this.state = 'playing';
+    this.isResumeCountdown = isResume; // after a pause the rival waits too
+    // Forget the time spent in the pause, so the physics cannot jump.
     this.accumulator = 0;
+    this.lastTime = performance.now();
+    this.resetFrameClock();
+    this.audio.release();
     this.beatLength = beatLength;
     this.countdown = beats * beatLength;
     this.lastBeat = 0;
@@ -2283,15 +3428,21 @@ class Game {
     this.input.setTouchMode(this.input.isTouch);
   }
 
+  /**
+   * Freezes everything: frame() stops calling step(), and step() is where the
+   * ball, paddle, computer player, clocks, difficulty and scoring advance.
+   * The pause only ends when the player asks for it.
+   */
   pause() {
     if (this.state !== 'playing') return;
     this.state = 'paused';
+    this.audio.hold();
     this.leavePlay();
     this.ui.show('pause');
   }
 
   resume() {
-    if (this.state === 'paused') this.play(3, 0.5);
+    if (this.state === 'paused') this.play(3, 0.5, true);
   }
 
   leavePlay() {
@@ -2316,17 +3467,21 @@ class Game {
   finishMatch() {
     if (this.state !== 'playing' && this.state !== 'paused') return;
     const { match } = this;
+    if (match.duel) {
+      this.finishDuel();
+      return;
+    }
     const isRecord = this.saveMatch();
     this.state = 'over';
+    this.audio.release();
     this.leavePlay();
     this.ui.clearMessage();
     this.lastResult = {
+      modeId: this.modeId,
       score: match.score,
       best: this.storage.data.records[this.modeId],
       longestRally: match.longestRally,
-      returns: match.returns,
       mode: match.mode,
-      modeName: match.mode.name,
       paddle: this.paddle.model,
       isRecord
     };
@@ -2335,9 +3490,35 @@ class Game {
     this.ui.showResult(this.lastResult);
   }
 
+  finishDuel() {
+    const { duel } = this.match;
+    if (!duel.winner) return; // an unfinished match has no result
+    const hasWon = duel.winner === 'player';
+    this.storage.saveDuel(duel.levelId, hasWon);
+    this.state = 'over';
+    this.audio.release();
+    this.leavePlay();
+    this.ui.clearMessage();
+    this.lastResult = {
+      modeId: this.modeId,
+      score: duel.score.player,
+      longestRally: duel.longestRally,
+      paddle: this.paddle.model,
+      mode: this.match.mode,
+      duel: {
+        hasWon, player: duel.score.player, bot: duel.score.bot,
+        levelId: duel.levelId, time: duel.time, stats: duel.stats
+      }
+    };
+    if (hasWon) this.audio.newRecord();
+    else this.audio.gameOver();
+    this.ui.showDuelResult(this.lastResult);
+  }
+
   quitToMenu() {
     this.saveAbandonedMatch();
     this.state = 'menu';
+    this.audio.release();
     this.ui.clearMessage();
     this.startDemo();
     this.ui.show('menu');
@@ -2364,8 +3545,9 @@ class Game {
     const { match, ball } = this;
     if (match.isDemo) this.autopilot();
     else this.input.applyKeys(dt);
-    this.paddle.update(dt);
+    if (this.paddle.update(dt, this.countdown > 0) && !match.isDemo) this.audio.swing();
     ball.remember();
+    if (match.duel) this.stepDuel(dt);
 
     if (this.countdown > 0) { // the paddle can move, everything else waits
       this.updateCountdown(dt);
@@ -2380,13 +3562,14 @@ class Game {
       if (match.timeLeft === 0) {
         this.phase = 'ending';
         this.phaseTime = 0.9;
-        this.ui.message('¡Tiempo!', 'special');
+        this.ui.message('feedback.timeUp', 'special');
       }
     }
 
     if (this.phase === 'serve') {
       this.phaseTime -= dt;
       if (this.phaseTime <= 0) this.serve();
+      else if (match.duel && match.duel.server === 'player' && this.isAssisted && this.phaseTime < CONFIG.duel.serveTimeout - 0.6) this.serve();
       return;
     }
 
@@ -2403,6 +3586,7 @@ class Game {
       if (this.phaseTime <= 0) {
         if (this.phase === 'ending') this.finishMatch();
         else this.prepareServe(0.45);
+        if (match.duel && this.phase === 'serve') this.startPointCountdown();
       }
     }
   }
@@ -2417,9 +3601,121 @@ class Game {
     this.countdown -= dt;
     if (this.countdown <= 0) {
       this.countdown = 0;
+      this.isResumeCountdown = false;
       this.ui.setCountdown('');
       this.audio.count(true);
     }
+  }
+
+  /* ----- Partido individual ----- */
+
+  /** The part of each physics step that only exists in this mode. */
+  stepDuel(dt) {
+    const { duel } = this.match;
+    const { ball } = this;
+    if (!this.isResumeCountdown) {
+      if (this.phase !== 'ending') duel.tick(dt);
+      let role = duel.server === 'bot' ? 'serve' : 'rest';
+      if (this.phase === 'rally') role = duel.turn === 'bot' ? 'receive' : 'wait';
+      const clearX = role === 'wait' && ball.arrival ? ball.arrival.x : null;
+      this.bot.update(dt, role, ball, clearX);
+    }
+    if (this.phase === 'serve') this.holdBall();
+  }
+
+  /** Before the serve the ball stays next to the paddle of the server. */
+  holdBall() {
+    const { ball } = this;
+    const isPlayer = this.match.duel.server === 'player';
+    const { x, y, planeZ } = isPlayer ? this.paddle : this.bot.paddle;
+    ball.x = clamp(x - 0.6, -CONFIG.court.width / 2 + 0.3, CONFIG.court.width / 2 - 0.3);
+    ball.y = Math.max(0.5, y);
+    ball.z = planeZ + 0.4;
+  }
+
+  startPointCountdown() {
+    this.beatLength = CONFIG.duel.countdownBeat;
+    this.countdown = 3 * this.beatLength;
+    this.lastBeat = 0;
+    this.announceServe();
+  }
+
+  announceServe() {
+    const { duel } = this.match;
+    const serve = duel.server === 'player' ? 'duel.yourServe' : 'duel.rivalServe';
+    if (duel.isMatchPoint) this.ui.message('duel.matchPoint', 'special');
+    else this.ui.message(serve, duel.server === 'player' ? 'player' : 'bot');
+  }
+
+  /** Text and colour of the turn indicator. */
+  duelStatus() {
+    const { duel } = this.match;
+    if (this.phase === 'rally') {
+      return duel.turn === 'player'
+        ? { text: t('duel.yourTurn'), side: 'player' }
+        : { text: t('duel.wait'), side: 'bot' };
+    }
+    if (this.phase === 'serve') {
+      if (duel.server === 'bot') return { text: t('duel.rivalServe'), side: 'bot' };
+      return { text: t(this.countdown > 0 ? 'duel.yourServe' : 'duel.yourServeNow'), side: 'player' };
+    }
+    return { text: duel.lastReason ? t(duel.lastReason) : '', side: 'none' };
+  }
+
+  serveDuel() {
+    const { ball, paddle } = this;
+    const { duel } = this.match;
+    const server = duel.server;
+    ball.tempo = this.currentTempo();
+    ball.direction = 'out';
+    const targetX = server === 'player'
+      ? clamp(ball.x * 0.4 + paddle.vx * 0.3 + randomBetween(-0.6, 0.6), -3, 3)
+      : randomBetween(-1.8, 1.8);
+    Physics.launch(ball, targetX, randomBetween(2.6, 3.2), CONFIG.physics.serveSpeed);
+    this.phase = 'rally';
+    duel.ballStruck(server, true, false);
+    if (server === 'player') this.bot.notice(true);
+    else this.bot.paddle.swing();
+    this.audio.paddleHit(0.5);
+  }
+
+  /** Turn of the rival: the same collision test as the player's paddle. */
+  checkBot() {
+    const { ball, bot, match, effects } = this;
+    const { z, zoneBack } = CONFIG.player;
+    if (ball.direction !== 'in') return;
+    const depth = ball.z - bot.paddle.planeZ;
+    if (depth <= 0.4 && depth >= -0.4) {
+      const contact = bot.paddle.sweep(ball, null, false);
+      if (contact.inReach) {
+        const shot = bot.chooseShot(this.paddle.x, contact);
+        bot.paddle.swing();
+        effects.impact(ball.x, ball.y, ball.z, '#ffd9a0', 8);
+        this.releaseBall(bot.paddle, shot.x, shot.y, shot.speed);
+        match.duel.ballStruck('bot', false, ball.isVolley);
+        bot.forget();
+        this.audio.paddleHit(0.6);
+        return;
+      }
+    }
+    if (ball.z <= z - zoneBack) this.loseRally('fault.rivalMissed');
+  }
+
+  loseDuelRally(reason, hitterAtFault) {
+    const { duel } = this.match;
+    const winner = duel.endRally(hitterAtFault, reason);
+    const isPlayer = winner === 'player';
+    this.phase = 'point';
+    this.phaseTime = 1.3;
+    if (duel.winner) {
+      this.phase = 'ending';
+      this.phaseTime = 1.8;
+      this.ui.message(isPlayer ? 'duel.won' : 'duel.lost', 'special');
+    } else {
+      this.ui.message(isPlayer ? 'duel.yourPoint' : 'duel.rivalPoint', winner);
+    }
+    if (isPlayer) this.audio.cheer();
+    else this.audio.lifeLost();
   }
 
   /* ----- Rally ----- */
@@ -2429,13 +3725,22 @@ class Game {
     this.phaseTime = delay;
     this.trailTime = 0;
     this.match.streak = 0;
+    this.touch = null;
     this.ball.reset();
+    if (this.match.duel) {
+      this.match.duel.startRally();
+      this.bot.forget();
+      if (this.match.duel.server === 'player') this.phaseTime = CONFIG.duel.serveTimeout;
+      this.holdBall();
+      this.ball.remember();
+    }
   }
 
   /** Speed of the rally: grows with the level and has a fixed limit. */
   currentTempo() {
     const { mode, level, streak } = this.match;
-    const tempo = mode.tempo + (level - 1) * mode.tempoStep + streak * CONFIG.difficulty.rallyGain;
+    const rallyGain = mode.rallyGain || CONFIG.difficulty.rallyGain;
+    const tempo = mode.tempo + (level - 1) * mode.tempoStep + streak * rallyGain;
     return Math.min(tempo, mode.tempoMax);
   }
 
@@ -2451,6 +3756,10 @@ class Game {
 
   serve() {
     const { ball } = this;
+    if (this.match.duel) {
+      this.serveDuel();
+      return;
+    }
     ball.tempo = this.currentTempo();
     ball.direction = 'out';
     Physics.launch(ball, randomBetween(-1.4, 1.4), randomBetween(2.6, 3.2), CONFIG.physics.serveSpeed);
@@ -2462,11 +3771,14 @@ class Game {
   onBallEvent(event) {
     const { ball, match, effects } = this;
     const audible = !match.isDemo;
+    const strength = event.type === 'left' ? clamp(event.speed / 9, 0, 1) : 0;
     if (audible) {
-      if (event.type === 'floor') this.audio.floorBounce();
+      if (event.type === 'left') this.audio.sideWallHit(strength);
+      else if (event.type === 'floor') this.audio.floorBounce();
       else if (event.type !== 'out') this.audio.wallHit();
     }
-    if (event.type === 'floor') effects.impact(event.x, 0.05, event.z, '#cfc8bd', 5);
+    if (event.type === 'left') effects.sideWallImpact(event.x, event.y, event.z, strength);
+    else if (event.type === 'floor') effects.impact(event.x, 0.05, event.z, '#cfc8bd', 5);
     else if (event.type !== 'out') effects.impact(event.x, event.y, event.z - 0.1, '#bfe3cd', 9);
 
     if (this.phase !== 'rally') return; // the point is over: only for show
@@ -2474,7 +3786,12 @@ class Game {
     switch (event.type) {
       case 'front':
         if (ball.direction !== 'out') break;
-        if (ball.fromPlayer) this.scoreReturn(event);
+        if (match.duel) {
+          match.duel.shotLanded();
+          match.streak = match.duel.rally; // long rallies get a little faster
+        } else if (ball.fromPlayer) {
+          this.scoreReturn(event);
+        }
         ball.direction = 'in';
         ball.floorBounces = 0;
         // Rough concrete: no two rebounds are identical.
@@ -2482,56 +3799,69 @@ class Game {
         if (Math.random() < Physics.deepChance(event.y)) Physics.makeDeep(ball);
         ball.arrival = Physics.guideReturn(ball, this.currentSpread());
         this.demoAim = null;
+        if (match.duel && match.duel.turn === 'bot') this.bot.notice(false);
         break;
       case 'low':
-        this.loseRally('¡Abajo de la línea roja!');
+        this.loseRally('fault.low');
         break;
       case 'out':
-        this.loseRally('¡Afuera!');
+        // On its way back without touching the floor, the bad shot is to blame
+        this.loseRally('fault.out', ball.direction === 'out' || ball.floorBounces === 0);
         break;
       case 'floor':
         ball.floorBounces++;
-        if (ball.direction === 'out') this.loseRally('¡Picó antes de la pared!');
-        else if (ball.floorBounces >= 2) this.loseRally('¡Doble pique!');
+        if (ball.direction === 'out') this.loseRally('fault.floorFirst');
+        else if (ball.floorBounces >= 2) this.loseRally('fault.doubleBounce');
+        break;
+      case 'left':
+        // Always allowed, before or after the front wall and as often as it
+        // happens. It is not a floor bounce and never ends the rally.
+        ball.leftWallHits++;
         break;
       default:
-        break; // the left wall is always allowed
+        break;
     }
   }
 
   /** Can the ball be hit right now? Used by the rules and by the visual cue. */
   hitTest() {
-    const { ball, paddle } = this;
-    const { z, zoneFront, zoneBack } = CONFIG.player;
-    const inZone = this.phase === 'rally' && ball.direction === 'in' &&
-      ball.z < z + zoneFront && ball.z > z - zoneBack;
-    const radius = paddle.hitRadius(this.isAssisted);
-    const offsetX = (ball.x - paddle.x) / radius;
-    const offsetY = (ball.y - paddle.y) / radius;
-    return { inZone, offsetX, offsetY, inReach: Math.hypot(offsetX, offsetY) <= 1 };
+    const { ball, paddle, camera } = this;
+    // Never on the way to the front wall, and never outside the depth window
+    if (this.phase !== 'rally' || ball.direction !== 'in') return { inZone: false, inReach: false };
+    // In a match nobody can hit the ball twice in a row
+    const { duel } = this.match;
+    if (duel && duel.turn !== 'player') return { inZone: false, inReach: false };
+    return paddle.sweep(ball, camera.follow, this.isAssisted);
   }
 
   checkPaddle(dt) {
     const { ball, paddle, match } = this;
     const { z, zoneBack } = CONFIG.player;
-    if (ball.direction !== 'in') return;
-    if (ball.z <= z - zoneBack) {
-      this.loseRally('¡Se te escapó!');
+    if (match.duel && match.duel.turn === 'bot') {
+      this.checkBot();
       return;
     }
-    // The zone is 1.9 m deep and the ball moves a few centimetres per step,
-    // so it can never jump over the paddle between two steps.
-    const test = this.hitTest();
-    if (!test.inZone || !test.inReach) return;
+    if (ball.direction !== 'in') return;
 
-    if (this.isAssisted && !paddle.isSwinging && ball.z <= z + 0.4) {
+    const test = this.hitTest();
+    const isClose = ball.z <= z + 0.45;
+    // Beginner help: swing alone when the ball is close, or about to leave.
+    if (this.isAssisted && !paddle.isSwinging && (test.inReach ? isClose : this.touch)) {
       paddle.cooldown = 0;
       paddle.swing();
     }
-    if (!paddle.isSwinging) return;
-    // An early swing waits for the ball to come closer, while it is active.
-    if (ball.z > z + 0.45 && paddle.swingTime > dt * 2) return;
-    this.hitBall(test, !match.isDemo);
+    if (paddle.isSwinging && test.inReach) {
+      // An early swing waits for the ball to come closer, to meet it at the
+      // blade. This contact is kept in case the ball leaves the blade before.
+      this.touch = test;
+      if (isClose || paddle.swingTime <= dt * 2) this.hitBall(test, !match.isDemo);
+    } else if (paddle.isSwinging && this.touch) {
+      this.hitBall(this.touch, !match.isDemo);
+    } else {
+      this.touch = this.isAssisted && test.inReach ? test : null;
+    }
+
+    if (ball.direction === 'in' && ball.z <= z - zoneBack) this.loseRally('fault.missed');
   }
 
   hitBall({ offsetX, offsetY }, audible) {
@@ -2548,91 +3878,99 @@ class Game {
     // Where on the wall will it go? Contact point + paddle movement + error
     const limit = aim.maxPaddleInfluence;
     const deviation = error * (1.2 - quality);
-    let targetX = ball.x * aim.keepSide + offsetX * aim.horizontalRange +
+    const sideRange = offsetX < 0 ? aim.leftRange : aim.horizontalRange;
+    // A target beyond the left wall is valid: the ball rebounds on its way.
+    let targetX = ball.x * aim.keepSide + offsetX * sideRange +
       clamp(paddle.vx * aim.paddleSpeedX, -limit, limit) + randomBetween(-deviation, deviation);
     let targetY = aim.height + offsetY * aim.verticalRange +
       clamp(paddle.vy * aim.paddleSpeedY, -0.4, 0.4) + randomBetween(-deviation, deviation);
     if (this.isAssisted) {
-      targetX = clamp(targetX, -court.width / 2 - 1, court.width / 2 - 0.5);
+      targetX = clamp(targetX, -court.width / 2 - 4, court.width / 2 - 0.5);
       targetY = clamp(targetY, court.redLine + 0.5, court.height - 1);
     }
 
-    ball.isVolley = ball.floorBounces === 0;
-    ball.direction = 'out';
-    ball.floorBounces = 0;
-    ball.fromPlayer = true;
-    ball.arrival = null;
-    ball.tempo = this.currentTempo();
-    Physics.launch(ball, targetX, targetY, physics.ballSpeed * power * (0.95 + quality * 0.12));
-    paddle.contact();
+    const isVolley = ball.floorBounces === 0;
+    this.lastContact = { isVolley, place: `x ${offsetX.toFixed(2)} y ${offsetY.toFixed(2)} z ${(ball.z - player.z).toFixed(2)} m` };
+    this.releaseBall(paddle, targetX, targetY, physics.ballSpeed * power * (0.95 + quality * 0.12));
+    if (match.duel) {
+      match.duel.ballStruck('player', false, isVolley);
+      this.bot.notice(true);
+    }
 
     effects.impact(ball.x, ball.y, ball.z, '#ffd9a0', quality > 0.7 ? 14 : 8);
     if (audible) {
       effects.shake(quality > 0.7 || power > 1.1 ? 5 * power : 1.5);
       this.audio.paddleHit(0.75 + quality * 0.25);
+      if (ball.isVolley) this.ui.message('feedback.volley');
     }
   }
 
-  /** The player's shot reached the front wall above the red line. */
+  /** The ball leaves a paddle towards the front wall (player or rival). */
+  releaseBall(paddle, targetX, targetY, speed) {
+    const { ball } = this;
+    ball.isVolley = ball.floorBounces === 0;
+    ball.direction = 'out';
+    ball.floorBounces = 0;
+    ball.leftWallHits = 0;
+    ball.fromPlayer = true;
+    ball.arrival = null;
+    ball.tempo = this.currentTempo();
+    this.touch = null;
+    Physics.launch(ball, targetX, targetY, speed);
+    paddle.contact();
+  }
+
+  /**
+   * The player's shot reached the front wall above the red line: one point,
+   * always. It cannot be counted twice, because right after this the ball is
+   * on its way back ('in') and only balls on their way out get here.
+   */
   scoreReturn(event) {
     const { match, ball, effects } = this;
-    const { scoring, difficulty, colors } = CONFIG;
+    match.score++;
     match.streak++;
-    match.returns++;
     match.longestRally = Math.max(match.longestRally, match.streak);
-
-    let points = scoring.validReturn;
-    const lines = [[`+${scoring.validReturn}`, colors.white, 1]];
-    if (ball.isVolley) {
-      points += scoring.volley;
-      lines.push([`+${scoring.volley} volea`, '#9fe8ff', 0.85]);
-    }
-    const isStreakBonus = match.streak % scoring.streakEvery === 0;
-    if (isStreakBonus) {
-      const base = Math.min((match.streak / scoring.streakEvery) * scoring.streakBonusStep, scoring.streakBonusMax);
-      const bonus = Math.round(base * this.paddle.model.play.streak);
-      points += bonus;
-      lines.push([`+${bonus} racha`, '#ffb27a', 0.95]);
-    }
-    match.score += points;
-
-    const newLevel = 1 + Math.floor(match.returns / difficulty.returnsPerLevel);
-    const levelUp = newLevel > match.level;
-    match.level = newLevel;
+    // The difficulty depends on the returns, not on the score
+    match.returns++;
+    match.level = 1 + Math.floor(match.returns / CONFIG.difficulty.returnsPerLevel);
     if (match.isDemo) return;
 
-    lines.forEach(([text, color, size], index) => {
-      effects.number(text, event.x, event.y + 0.5 - index * 0.75, event.z, color, size);
-    });
-    if (isStreakBonus) this.audio.bonus();
+    effects.number('+1', event.x, event.y + 0.5, event.z, CONFIG.colors.white);
+    const isMilestone = CONFIG.streakMessages.includes(match.streak);
+    if (isMilestone) this.audio.cheer();
     else this.audio.point();
 
-    // Only one message at a time, the most important first
+    // Only words, never points. One message at a time, the most important first
     if (match.best > 0 && match.score > match.best && !match.recordAnnounced) {
       match.recordAnnounced = true;
-      this.ui.message('¡Nuevo récord!', 'special');
-    } else if (isStreakBonus) {
-      this.ui.message(`¡Racha de ${match.streak}!`, 'special');
-    } else if (levelUp) {
-      this.ui.message(`¡Nivel ${match.level}!`, 'special');
-    } else if (ball.isVolley && ball.quality > 0.6) {
-      this.ui.message('¡Increíble!');
+      this.ui.message('feedback.newRecord', 'special');
+    } else if (isMilestone) {
+      this.ui.message('feedback.streak', 'special', { count: match.streak });
+    } else if (ball.leftWallHits > 0) {
+      this.ui.message('feedback.wallShot'); // left wall first, then a valid front wall
+    } else if (ball.isVolley) {
+      // The volley message is already on the screen since the paddle hit the ball
     } else if (ball.quality > 0.78) {
-      this.ui.message('¡Excelente!');
+      this.ui.message('feedback.excellent');
     } else if (ball.quality > 0.62 && match.returns % 2 === 1) {
-      this.ui.message('¡Buen golpe!');
+      this.ui.message('feedback.greatReturn');
     }
   }
 
   /**
    * Ends the rally. The first line is what guarantees that one mistake can
    * never cost two lives: after it, the phase is no longer 'rally'.
+   * reason: key of translations.js.
    */
-  loseRally(reason) {
+  loseRally(reason, hitterAtFault = this.ball.direction === 'out') {
     if (this.phase !== 'rally') return;
     const { match } = this;
+    if (match.duel) {
+      this.loseDuelRally(reason, hitterAtFault);
+      return;
+    }
     this.phase = 'point';
-    this.phaseTime = 1.1;
+    this.phaseTime = match.mode.restart;
     if (match.isDemo) return;
     this.audio.lifeLost();
     this.ui.message(reason, 'bad');
@@ -2642,10 +3980,17 @@ class Game {
     }
   }
 
+  toggleDebug() {
+    this.debug = !this.debug;
+    this.render(1); // also refreshes the picture while paused
+  }
+
   /** Called by the mouse, the keyboard and the touch button. */
   requestSwing() {
     if (this.state !== 'playing' || this.countdown > 0) return;
     if (this.paddle.swing()) this.audio.swing();
+    const { duel } = this.match;
+    if (duel && this.phase === 'serve' && duel.server === 'player') this.serve();
   }
 
   /** Plays by itself behind the menus. */
@@ -2679,16 +4024,23 @@ class Game {
     if (ballIsBehindWall) ball.draw(ctx, camera, position);
     court.draw(ctx, camera, this.state !== 'menu');
     ball.drawShadow(ctx, camera, position);
+    effects.drawWallRings(ctx, camera);
     effects.drawParticles(ctx, camera);
 
     const ballIsInFront = position.z < CONFIG.player.z;
+    // The rival is drawn before or after the ball, depending on who is closer
+    const isBotTurn = this.bot && this.match.duel.turn === 'bot';
+    const botIsBehindBall = this.bot && position.z < this.bot.z;
+    if (botIsBehindBall) this.bot.draw(ctx, camera, alpha, isBotTurn);
     if (!ballIsBehindWall && !ballIsInFront) {
       ball.drawTrail(ctx, camera);
       ball.draw(ctx, camera, position);
     }
+    if (this.bot && !botIsBehindBall) this.bot.draw(ctx, camera, alpha, isBotTurn);
     paddle.draw(ctx, camera, alpha, this.paddleOpacity(position));
     if (ballIsInFront && position.z > CONFIG.camera.z + 0.8) ball.draw(ctx, camera, position);
     if (!this.match.isDemo) this.drawHelpers(position);
+    if (this.debug && !this.match.isDemo) this.drawDebug();
     court.drawVignette(ctx, camera);
     effects.drawNumbers(ctx, camera);
     ctx.restore();
@@ -2705,10 +4057,11 @@ class Game {
     return distance < size ? 0.45 : 1;
   }
 
-  /** Ring around the ball (green = hit now!) and arrival point for beginners. */
+  /** Ring around the ball (green = in the hitting zone; bold = on the blade) and arrival point for beginners. */
   drawHelpers(position) {
     const { ball, camera, ctx } = this;
     if (this.phase !== 'rally' || ball.direction !== 'in') return;
+    if (this.match.duel && this.match.duel.turn !== 'player') return;
     const { z, zoneFront } = CONFIG.player;
 
     if (this.isAssisted && ball.arrival && ball.z > z) {
@@ -2728,11 +4081,76 @@ class Game {
     const { inZone, inReach } = this.hitTest();
     const screen = camera.project(position.x, position.y, position.z);
     const gap = inZone ? 7 : 8 + Math.max(0, distance) * 11; // closes in as it arrives
-    ctx.strokeStyle = inZone ? (inReach ? CONFIG.colors.hittable : CONFIG.colors.white) : CONFIG.colors.orange;
-    ctx.lineWidth = inZone && inReach ? 7 : 3;
+    ctx.strokeStyle = inZone ? CONFIG.colors.hittable : CONFIG.colors.orange;
+    ctx.globalAlpha = inZone && !inReach ? 0.7 : 1;
+    ctx.lineWidth = inReach ? 7 : 3;
     ctx.beginPath();
     ctx.arc(screen.x, screen.y, ball.radiusOnScreen(screen) + gap, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  /** F3: shows the shapes used by the collisions, on top of the game. */
+  drawDebug() {
+    const { ctx, camera, ball, paddle } = this;
+    const { z, zoneFront, zoneBack, reachX, maxY } = CONFIG.player;
+    const test = this.hitTest();
+    camera.x = paddle.x * camera.follow; // exact physics position
+
+    // Hitting zone: the two limits and the plane of the paddle
+    ctx.lineWidth = 1.5;
+    for (const [depth, color] of [[z + zoneFront, '#4dd2ff'], [z, '#ffffff'], [z - zoneBack, '#ff6ad5']]) {
+      const a = camera.project(-reachX, maxY, depth);
+      const b = camera.project(reachX, 0, depth);
+      ctx.strokeStyle = color;
+      ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+    }
+
+    // Blade: exact outline (white) and with the tolerance (yellow or green)
+    const pose = paddle.pose();
+    const centre = camera.project(pose.x, pose.y, pose.z);
+    const outline = (points, color) => {
+      ctx.save();
+      ctx.translate(centre.x, centre.y);
+      ctx.rotate(pose.angle);
+      ctx.scale(pose.size * centre.scale * pose.squeeze, pose.size * centre.scale);
+      ctx.beginPath();
+      points.forEach(([x, y], index) => (index ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.restore();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    };
+    outline(PaddleArt.outline(), '#ffffff');
+    outline(paddle.hitShape(this.isAssisted), test.inReach ? CONFIG.colors.hittable : '#ffe14d');
+
+    // Collision radius of the ball
+    const screen = camera.project(ball.x, ball.y, ball.z);
+    ctx.strokeStyle = '#ff3b30';
+    ctx.beginPath();
+    ctx.arc(screen.x, screen.y, CONFIG.physics.ballRadius * screen.scale, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const place = (point) => `x ${point.x.toFixed(2)}  y ${point.y.toFixed(2)}  z ${point.z.toFixed(2)}`;
+    const yesNo = (value) => t(value ? 'debug.yes' : 'debug.no');
+    const hit = this.lastContact;
+    const lines = [
+      t('debug.depth', { depth: (ball.z - z).toFixed(2), from: zoneFront, to: zoneBack }),
+      t('debug.ball', { place: place(ball) }),
+      t('debug.paddle', { place: place(pose) }),
+      t('debug.contact', { zone: yesNo(test.inZone), reach: yesNo(test.inReach) }),
+      t('debug.swing', { time: Math.round(paddle.swingTime * 1000), bounces: ball.floorBounces }),
+      t('debug.last', { hit: hit ? `${t(hit.isVolley ? 'debug.volley' : 'debug.bounce')} ${hit.place}` : '-' })
+    ];
+    const top = camera.height - lines.length * 18 - 22;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.fillRect(10, top, 310, lines.length * 18 + 12);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '13px ui-monospace, Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    lines.forEach((line, index) => ctx.fillText(line, 18, top + 8 + index * 18, 296));
   }
 }
 

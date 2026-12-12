@@ -1,40 +1,59 @@
 <!DOCTYPE html>
-<html lang="es-UY">
+<html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Fronton Racket Challenge</title>
-  <meta name="description" content="Jugá al frontón desde el navegador y descubrí las paletas artesanales de Fronton Racket, fabricadas en Montevideo, Uruguay.">
-  <meta name="theme-color" content="#121212">
+  <meta name="description" data-i18n-attr="content:meta.description" content="Jugá al frontón desde el navegador y descubrí las paletas artesanales de Fronton Racket, fabricadas en Montevideo, Uruguay.">
+  <meta name="theme-color" content="#FF6B00">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="FR Challenge">
+  <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Fronton Racket Challenge">
   <meta property="og:description" content="Del juego virtual a la cancha real. ¿Podés superar mi récord?">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23121212'/%3E%3Cellipse cx='16' cy='12' rx='8.5' ry='9.5' fill='%23FF6B00'/%3E%3Crect x='13.8' y='20' width='4.4' height='10' rx='1.6' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/optimized/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/optimized/apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- The texts below are the Spanish version. translations.js replaces every
+       data-i18n element with the text of the current language: edit them there. -->
   <main id="app">
     <h1 class="sr-only">Fronton Racket Challenge</h1>
 
     <!-- The whole 3D court is drawn on this canvas by game.js -->
-    <canvas id="gameCanvas" aria-label="Cancha de frontón"></canvas>
+    <canvas id="gameCanvas" role="img" data-i18n-attr="aria-label:common.court" aria-label="Cancha de frontón"></canvas>
 
     <!-- ============ GAMEPLAY (HUD) ============ -->
     <div id="hud" class="hud" hidden>
-      <dl class="hud-stats">
-        <div class="hud-item hud-score"><dt>Puntos</dt><dd id="hudScore">0</dd></div>
-        <div class="hud-item" id="hudTimeBox"><dt>Tiempo</dt><dd id="hudTime">60</dd></div>
-        <div class="hud-item" id="hudLivesBox"><dt>Vidas</dt><dd id="hudLives">3</dd></div>
-        <div class="hud-item"><dt>Racha</dt><dd id="hudStreak">0</dd></div>
-        <div class="hud-item"><dt>Nivel</dt><dd id="hudLevel">1</dd></div>
-        <div class="hud-item"><dt>Récord</dt><dd id="hudBest">0</dd></div>
+      <dl class="hud-stats" id="arcadeStats">
+        <div class="hud-item hud-score" data-hud="score"><dt data-i18n="hud.score">Puntos</dt><dd id="hudScore">0</dd></div>
+        <div class="hud-item" data-hud="streak"><dt data-i18n="hud.streak">Racha</dt><dd id="hudStreak">0</dd></div>
+        <div class="hud-item" data-hud="bestStreak"><dt data-i18n="hud.longestRally">Mejor racha</dt><dd id="hudBestStreak">0</dd></div>
+        <div class="hud-item" data-hud="time" id="hudTimeBox"><dt data-i18n="hud.time">Tiempo</dt><dd id="hudTime">60</dd></div>
+        <div class="hud-item" data-hud="lives"><dt data-i18n="hud.lives">Vidas</dt><dd id="hudLives">3</dd></div>
+        <div class="hud-item" data-hud="best"><dt data-i18n="hud.best">Récord</dt><dd id="hudBest">0</dd></div>
       </dl>
+      <!-- Scoreboard of "Partido individual" -->
+      <div class="scoreboard" id="scoreboard" hidden>
+        <div class="score-row">
+          <span class="score-name is-player" data-i18n="hud.you">Vos</span>
+          <strong id="duelPlayer">0</strong>
+          <span class="score-dash" aria-hidden="true">-</span>
+          <strong id="duelBot">0</strong>
+          <span class="score-name is-bot" data-i18n="hud.rival">Rival</span>
+        </div>
+        <p class="score-status" id="duelStatus"></p>
+      </div>
       <div class="hud-buttons">
         <button type="button" class="icon-btn" data-action="sound" aria-label="Sonido">
           <svg class="icon-sound-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" class="stroke"/></svg>
           <svg class="icon-sound-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5" class="stroke"/></svg>
         </button>
-        <button type="button" class="icon-btn" data-action="pause" aria-label="Pausar">
+        <button type="button" class="icon-btn" data-action="pause" data-i18n-attr="aria-label:hud.pause" aria-label="Pausar">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
         </button>
       </div>
@@ -43,22 +62,28 @@
     <div id="countdown" class="countdown" aria-hidden="true"></div>
     <div id="message" class="message" role="status" aria-live="polite"></div>
 
-    <button type="button" id="swingBtn" class="swing-btn" hidden>Golpear</button>
+    <button type="button" id="swingBtn" class="swing-btn" hidden data-i18n="hud.swing">Golpear</button>
 
     <!-- ============ MAIN MENU ============ -->
-    <section class="screen screen-menu" id="screen-menu" aria-label="Menú principal" hidden>
+    <section class="screen screen-menu" id="screen-menu" data-i18n-attr="aria-label:common.mainMenu" aria-label="Menú principal" hidden>
+      <div class="menu-top" data-language-picker></div>
       <div class="menu-layout">
         <header class="brand">
-          <p class="brand-title" aria-hidden="true"><span>Fronton Racket</span><strong>Challenge</strong></p>
-          <p class="brand-tagline">Del juego virtual a la cancha real.</p>
+          <p class="brand-title" aria-hidden="true"><img class="logo" src="assets/optimized/fr-logo.webp" alt="" width="464" height="377"><span>Fronton Racket</span><strong>Challenge</strong></p>
+          <p class="brand-tagline" data-i18n="common.slogan">Del juego virtual a la cancha real.</p>
         </header>
-        <nav class="menu-buttons" aria-label="Opciones">
-          <button type="button" class="btn btn-primary btn-big" data-action="open" data-target="modes" data-primary>Jugar</button>
-          <button type="button" class="btn" data-action="open" data-target="paddles">Elegir paleta</button>
-          <button type="button" class="btn" data-action="open" data-target="help">Cómo jugar</button>
-          <button type="button" class="btn" data-action="open" data-target="records">Mis récords</button>
-          <a class="btn" data-link="website">Conocé nuestras paletas</a>
-          <button type="button" class="btn btn-quiet" data-action="sound" data-sound-label>Sonido: activado</button>
+        <nav class="menu-buttons" data-i18n-attr="aria-label:common.options" aria-label="Opciones">
+          <button type="button" class="btn btn-primary btn-big" data-action="open" data-target="modes" data-primary data-i18n="common.play">Jugar</button>
+          <button type="button" class="btn" data-action="open" data-target="paddles" data-i18n="menu.paddles">Elegir paleta</button>
+          <button type="button" class="btn" data-action="open" data-target="help" data-i18n="menu.help">Cómo jugar</button>
+          <button type="button" class="btn" data-action="open" data-target="records" data-i18n="menu.records">Mis récords</button>
+          <a class="btn" data-link="website" data-i18n="menu.explore">Conocé nuestras paletas</a>
+          <!-- Shown by pwa.js when the game can be installed -->
+          <button type="button" class="btn" id="installButton" hidden><svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7.5 10l4.5 4.5L16.5 10M4.5 17v3.5h15V17"/></svg><span data-i18n="install.button">Instalar aplicación</span></button>
+          <div class="button-pair">
+            <button type="button" class="btn btn-small btn-quiet" data-action="open" data-target="settings" data-i18n="menu.settings">Configuración</button>
+            <button type="button" class="btn btn-small btn-quiet" data-action="sound" data-sound-label>Sonido: activado</button>
+          </div>
         </nav>
         <div data-promo></div>
       </div>
@@ -67,26 +92,36 @@
     <!-- ============ MODE SELECTION ============ -->
     <section class="screen" id="screen-modes" aria-labelledby="modesTitle" hidden>
       <div class="panel">
-        <h2 id="modesTitle">Elegí el modo</h2>
+        <h2 id="modesTitle" data-i18n="modes.title">Elegí el modo</h2>
         <div class="mode-list" id="modeList"></div>
         <label class="toggle">
-          <input type="checkbox" id="assistToggle">
+          <input type="checkbox" id="assistToggle" data-assist-toggle>
           <span class="toggle-track" aria-hidden="true"></span>
-          <span><b>Ayuda para principiantes</b><small>La paleta golpea sola cuando la pelota está a tu alcance.</small></span>
+          <span><b data-i18n="settings.assist">Ayuda para principiantes</b><small data-i18n="settings.assistDescription">La paleta golpea sola cuando la pelota está a tu alcance.</small></span>
         </label>
-        <button type="button" class="btn btn-back" data-action="open" data-target="menu">Volver</button>
+        <button type="button" class="btn btn-back" data-action="open" data-target="menu" data-i18n="common.back">Volver</button>
+      </div>
+    </section>
+
+    <!-- ============ MATCH AGAINST THE RIVAL: DIFFICULTY ============ -->
+    <section class="screen" id="screen-duel" aria-labelledby="duelTitle" hidden>
+      <div class="panel">
+        <h2 id="duelTitle" data-i18n="modes.duel.name">Partido individual</h2>
+        <div class="mode-list" id="duelList"></div>
+        <p class="fine-print" id="duelRules"></p>
+        <button type="button" class="btn btn-back" data-action="open" data-target="modes" data-i18n="common.back">Volver</button>
       </div>
     </section>
 
     <!-- ============ PADDLE SELECTION ============ -->
     <section class="screen" id="screen-paddles" aria-labelledby="paddlesTitle" hidden>
       <div class="panel panel-wide">
-        <h2 id="paddlesTitle">Elegí tu paleta</h2>
+        <div class="title-row"><h2 id="paddlesTitle" data-i18n="paddles.title">Elegí tu paleta</h2><img class="logo" src="assets/optimized/fr-logo.webp" alt="Fronton Racket" width="464" height="377"></div>
         <div class="paddle-list" id="paddleList"></div>
-        <p class="fine-print">Las estadísticas son ficticias y solo sirven para equilibrar el juego. No describen los productos reales.</p>
+        <p class="fine-print" data-i18n="paddles.disclaimer">Las estadísticas son ficticias y solo sirven para equilibrar el juego. No describen los productos reales.</p>
         <div class="button-row">
-          <button type="button" class="btn btn-primary" data-action="open" data-target="modes" data-primary>Jugar</button>
-          <button type="button" class="btn btn-back" data-action="open" data-target="menu">Volver</button>
+          <button type="button" class="btn btn-primary" data-action="open" data-target="modes" data-primary data-i18n="common.play">Jugar</button>
+          <button type="button" class="btn btn-back" data-action="open" data-target="menu" data-i18n="common.back">Volver</button>
         </div>
       </div>
     </section>
@@ -94,40 +129,50 @@
     <!-- ============ HOW TO PLAY ============ -->
     <section class="screen" id="screen-help" aria-labelledby="helpTitle" hidden>
       <div class="panel panel-wide">
-        <h2 id="helpTitle">Cómo jugar</h2>
+        <h2 id="helpTitle" data-i18n="help.title">¿CÓMO JUGAR?</h2>
+        <p class="help-intro" data-i18n="help.introduction"></p>
         <div class="help-grid">
           <div>
-            <h3>El objetivo</h3>
             <ul>
-              <li>Devolvé la pelota para que pegue en la pared verde, <b>por encima de la línea roja</b>.</li>
-              <li>Podés pegarle de volea o después de <b>un solo pique</b>.</li>
-              <li>Golpeá cuando el aro de la pelota se ponga <b>verde</b>.</li>
-              <li>Con la parte de arriba de la paleta, el tiro sale alto y suele volver sin picar: ideal para una volea.</li>
-              <li>Si le pegás con el borde de la paleta, el tiro sale más abierto. Cuidado: a la derecha no hay pared.</li>
+              <li data-i18n="help.wall">Golpeá la pelota contra la pared frontal por encima de la línea roja.</li>
+              <li data-i18n="help.leftWall">Podés utilizar la pared izquierda antes o después de golpear la pared frontal.</li>
+              <li data-i18n="help.bounce">Devolvé la pelota en el aire o después de un solo pique.</li>
+              <li data-i18n="help.secondBounce"></li>
             </ul>
-            <h3>Los puntos</h3>
-            <ul id="scoringRules"></ul>
+            <h3 data-i18n="help.pointsTitle">Los puntos</h3>
+            <ul>
+              <li data-i18n="help.arcadePoint">Cada devolución válida suma un punto en los modos de práctica y desafío.</li>
+              <li data-i18n="help.duelPoint">En Partido individual, cada jugada ganada suma un punto.</li>
+              <li id="helpDuelWin" data-i18n="help.duelWin"></li>
+            </ul>
+            <h3 data-i18n="help.tipsTitle">Consejos</h3>
+            <ul>
+              <li><span data-i18n="help.tipRing">Golpeá cuando el aro de la pelota se ponga</span> <b data-i18n="help.tipRingColor">verde</b>.</li>
+              <li data-i18n="help.tipAim">Con la parte de arriba de la paleta el tiro sale alto; con el borde, más abierto. Cuidado: a la derecha no hay pared.</li>
+              <li data-i18n="help.tipServe">En Partido individual, golpeá para sacar y dejá pasar la pelota cuando es el turno del rival.</li>
+            </ul>
           </div>
           <div>
-            <h3>En la computadora</h3>
+            <h3 data-i18n="help.desktopTitle">En la computadora</h3>
             <dl class="keys">
-              <div><dt>Mouse o flechas</dt><dd>Mover la paleta</dd></div>
-              <div><dt>Clic o Espacio</dt><dd>Golpear</dd></div>
-              <div><dt>P</dt><dd>Pausar o continuar</dd></div>
-              <div><dt>M</dt><dd>Activar o silenciar el sonido</dd></div>
-              <div><dt>Enter</dt><dd>Empezar o volver a jugar</dd></div>
+              <div><dt data-i18n="help.keyMove">Mouse o flechas</dt><dd data-i18n="help.keyMoveText">Mover la paleta</dd></div>
+              <div><dt data-i18n="help.keySwing">Clic o Espacio</dt><dd data-i18n="help.keySwingText">Golpear</dd></div>
+              <div><dt data-i18n="help.keyPause">Esc o P</dt><dd data-i18n="help.keyPauseText">Pausar o continuar</dd></div>
+              <div><dt>M</dt><dd data-i18n="help.keySoundText">Activar o silenciar el sonido</dd></div>
+              <div><dt>Enter</dt><dd data-i18n="help.keyEnterText">Empezar o volver a jugar</dd></div>
             </dl>
-            <h3>En el celular</h3>
+            <h3 data-i18n="help.mobileTitle">En el celular</h3>
             <dl class="keys">
-              <div><dt>Arrastrá un dedo</dt><dd>Mover la paleta</dd></div>
-              <div><dt>Botón Golpear</dt><dd>Golpear con el otro pulgar</dd></div>
-              <div><dt>Toque rápido</dt><dd>También golpea</dd></div>
+              <div><dt data-i18n="help.touchMove">Arrastrá un dedo</dt><dd data-i18n="help.touchMoveText">Mover la paleta</dd></div>
+              <div><dt data-i18n="help.touchSwing">Botón Golpear</dt><dd data-i18n="help.touchSwingText">Golpear con el otro pulgar</dd></div>
+              <div><dt data-i18n="help.touchTap">Toque rápido</dt><dd data-i18n="help.touchTapText">También golpea</dd></div>
+              <div><dt data-i18n="help.touchPause"></dt><dd data-i18n="help.touchPauseText"></dd></div>
             </dl>
           </div>
         </div>
         <div class="button-row">
-          <button type="button" class="btn btn-primary" data-action="open" data-target="modes" data-primary>Jugar</button>
-          <button type="button" class="btn btn-back" data-action="open" data-target="menu">Volver</button>
+          <button type="button" class="btn btn-primary" data-action="open" data-target="modes" data-primary data-i18n="common.play">Jugar</button>
+          <button type="button" class="btn btn-back" data-action="open" data-target="menu" data-i18n="common.back">Volver</button>
         </div>
       </div>
     </section>
@@ -135,24 +180,91 @@
     <!-- ============ RECORDS ============ -->
     <section class="screen" id="screen-records" aria-labelledby="recordsTitle" hidden>
       <div class="panel">
-        <h2 id="recordsTitle">Mis récords</h2>
+        <h2 id="recordsTitle" data-i18n="records.title">Mis récords</h2>
         <dl class="result-list" id="recordsList"></dl>
-        <p class="fine-print">Se guardan solo en este dispositivo.</p>
-        <button type="button" class="btn btn-back" data-action="open" data-target="menu" data-primary>Volver</button>
+        <p class="fine-print" data-i18n="records.onlyHere">Se guardan solo en este dispositivo.</p>
+        <button type="button" class="btn btn-back" data-action="open" data-target="menu" data-primary data-i18n="common.back">Volver</button>
+      </div>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section class="screen" id="screen-settings" aria-labelledby="settingsTitle" hidden>
+      <div class="panel">
+        <h2 id="settingsTitle" data-i18n="settings.title">Configuración</h2>
+        <div class="setting-row">
+          <b data-i18n="settings.language">Idioma</b>
+          <div data-language-picker></div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="soundToggle">
+          <span class="toggle-track" aria-hidden="true"></span>
+          <span><b data-i18n="settings.sound">Sonido</b><small data-i18n="settings.soundDescription">Golpes, piques y avisos del juego.</small></span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" data-assist-toggle>
+          <span class="toggle-track" aria-hidden="true"></span>
+          <span><b data-i18n="settings.assist">Ayuda para principiantes</b><small data-i18n="settings.assistDescription">La paleta golpea sola cuando la pelota está a tu alcance.</small></span>
+        </label>
+        <button type="button" class="btn btn-back" data-action="open" data-target="menu" data-primary data-i18n="common.back">Volver</button>
+      </div>
+    </section>
+
+    <!-- ============ HOW TO INSTALL ============ -->
+    <section class="screen" id="screen-install" role="dialog" aria-modal="true" aria-labelledby="installTitle" hidden>
+      <div class="panel">
+        <div class="title-row"><h2 id="installTitle" data-i18n="install.title">Instalá Fronton Racket Challenge</h2><img class="logo" src="assets/optimized/fr-logo.webp" alt="Fronton Racket" width="464" height="377"></div>
+        <!-- pwa.js shows the one for this device -->
+        <div data-install-guide="ios">
+          <ol class="steps">
+            <li><span data-i18n="install.ios1"></span></li>
+            <li><span data-i18n="install.ios2"></span> <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 6.5 12 2.7l4 3.8M7 10H5.5v11h13V10H17"/></svg></li>
+            <li><span data-i18n="install.ios3"></span></li>
+            <li><span data-i18n="install.ios4"></span></li>
+            <li><span data-i18n="install.ios5"></span></li>
+          </ol>
+          <p class="steps-done" data-i18n="install.iosDone"></p>
+        </div>
+        <div data-install-guide="android">
+          <ol class="steps">
+            <li><span data-i18n="install.android1"></span></li>
+            <li><span data-i18n="install.android2"></span></li>
+            <li><span data-i18n="install.android3"></span></li>
+          </ol>
+        </div>
+        <div data-install-guide="desktop">
+          <ol class="steps">
+            <li><span data-i18n="install.desktop1"></span></li>
+            <li><span data-i18n="install.desktop2"></span></li>
+            <li><span data-i18n="install.desktop3"></span></li>
+          </ol>
+        </div>
+        <div data-install-guide="mac">
+          <ol class="steps">
+            <li><span data-i18n="install.mac1"></span></li>
+            <li><span data-i18n="install.mac2"></span></li>
+            <li><span data-i18n="install.mac3"></span></li>
+          </ol>
+        </div>
+        <p class="fine-print" data-install-guide="android desktop mac" data-i18n="install.already"></p>
+        <button type="button" class="btn btn-primary" data-action="open" data-target="menu" data-primary data-i18n="common.close">Cerrar</button>
       </div>
     </section>
 
     <!-- ============ PAUSE ============ -->
     <section class="screen" id="screen-pause" aria-labelledby="pauseTitle" hidden>
       <div class="panel panel-narrow">
-        <h2 id="pauseTitle">Pausa</h2>
+        <h2 id="pauseTitle" data-i18n="pause.title">JUEGO EN PAUSA</h2>
         <div class="button-stack">
-          <button type="button" class="btn btn-primary" data-action="resume" data-primary>Continuar</button>
-          <button type="button" class="btn" data-action="restart">Empezar de nuevo</button>
-          <button type="button" class="btn" data-action="finish">Terminar partida</button>
-          <button type="button" class="btn" data-action="sound" data-sound-label>Sonido: activado</button>
-          <button type="button" class="btn" data-action="quit">Menú principal</button>
+          <button type="button" class="btn btn-primary" data-action="resume" data-primary data-i18n="pause.resume">Continuar</button>
+          <button type="button" class="btn" data-action="restart" data-i18n="pause.restart">Reiniciar</button>
+          <button type="button" class="btn" data-action="quit" data-i18n="common.mainMenu">Menú principal</button>
+          <div class="button-pair">
+            <button type="button" class="btn btn-small" id="finishButton" data-action="finish" data-i18n="pause.finish">Terminar partida</button>
+            <button type="button" class="btn btn-small" data-action="sound" data-sound-label>Sonido: activado</button>
+          </div>
         </div>
+        <div class="pause-language" data-language-picker></div>
+        <p class="pause-hint" data-i18n="pause.hint">Presioná ESC para continuar</p>
       </div>
     </section>
 
@@ -160,44 +272,85 @@
     <section class="screen" id="screen-over" aria-labelledby="overTitle" hidden>
       <div class="panel panel-wide over-panel">
         <div class="over-main">
-          <h2 id="overTitle">Fin del partido</h2>
-          <p class="record-banner" id="newRecord" hidden>¡Nuevo récord personal!</p>
-          <p class="final-score"><strong id="overScore">0</strong> <span>puntos</span></p>
+          <div class="title-row"><h2 id="overTitle" data-i18n="results.title">Fin del partido</h2><img class="logo" src="assets/optimized/fr-logo.webp" alt="Fronton Racket" width="464" height="377"></div>
+          <p class="record-banner" id="newRecord" hidden data-i18n="results.newRecord">¡Nuevo récord personal!</p>
+          <p class="final-score"><strong id="overScore">0</strong> <span id="overUnit" data-i18n="results.points">puntos</span></p>
           <dl class="result-list" id="overStats"></dl>
         </div>
         <div class="over-side">
           <div class="button-stack">
-            <button type="button" class="btn btn-primary" data-action="restart" data-primary>Volver a jugar</button>
-            <button type="button" class="btn" data-action="share">Compartir resultado</button>
+            <button type="button" class="btn btn-primary" data-action="restart" data-primary data-i18n="results.playAgain">Volver a jugar</button>
+            <button type="button" class="btn" data-action="share" data-i18n="share.button">Compartir resultado</button>
             <div class="button-pair">
-              <button type="button" class="btn btn-small" data-action="share-whatsapp">Enviar por WhatsApp</button>
-              <button type="button" class="btn btn-small" data-action="download-card">Descargar imagen</button>
+              <button type="button" class="btn btn-small" data-action="share-whatsapp" data-i18n="share.whatsapp">Enviar por WhatsApp</button>
+              <button type="button" class="btn btn-small" data-action="download-card" data-i18n="share.download">Descargar imagen</button>
             </div>
-            <button type="button" class="btn" data-action="quit">Menú principal</button>
-            <a class="btn btn-outline" data-link="whatsappPaddles">Probar una paleta real</a>
+            <button type="button" class="btn" data-action="quit" data-i18n="common.mainMenu">Menú principal</button>
+            <a class="btn btn-outline" data-link="whatsappPaddles" data-i18n="results.tryReal">Probar una paleta real</a>
           </div>
           <p class="share-status" id="shareStatus" role="status"></p>
-          <textarea id="shareText" class="share-text" rows="4" readonly hidden aria-label="Texto para compartir"></textarea>
+          <textarea id="shareText" class="share-text" rows="4" readonly hidden data-i18n-attr="aria-label:share.textLabel" aria-label="Texto para compartir"></textarea>
         </div>
         <div data-promo class="over-promo"></div>
       </div>
     </section>
+
+    <!-- ============ MATCH RESULT ============ -->
+    <section class="screen" id="screen-duel-over" aria-labelledby="duelOverTitle" hidden>
+      <div class="panel panel-wide over-panel">
+        <div class="over-main">
+          <div class="title-row"><h2 id="duelOverTitle" data-i18n="results.title">Fin del partido</h2><img class="logo" src="assets/optimized/fr-logo.webp" alt="Fronton Racket" width="464" height="377"></div>
+          <p class="duel-final">
+            <span><span data-i18n="hud.you">Vos</span> <strong id="duelOverPlayer">0</strong></span>
+            <span><span data-i18n="hud.rival">Rival</span> <strong id="duelOverBot">0</strong></span>
+          </p>
+          <dl class="result-list" id="duelOverStats"></dl>
+        </div>
+        <div class="over-side">
+          <div class="button-stack">
+            <button type="button" class="btn btn-primary" data-action="restart" data-primary data-i18n="results.rematch">Revancha</button>
+            <button type="button" class="btn" data-action="duel-levels" data-i18n="results.changeLevel">Cambiar dificultad</button>
+            <button type="button" class="btn" data-action="share" data-i18n="share.button">Compartir resultado</button>
+            <button type="button" class="btn" data-action="quit" data-i18n="common.mainMenu">Menú principal</button>
+          </div>
+          <p class="share-status" role="status"></p>
+          <textarea class="share-text" rows="4" readonly hidden data-i18n-attr="aria-label:share.textLabel" aria-label="Texto para compartir"></textarea>
+        </div>
+        <div data-promo class="over-promo"></div>
+      </div>
+    </section>
+
+    <!-- ============ NOTICES OF THE APPLICATION (pwa.js) ============ -->
+    <div class="notices">
+      <div class="notice" id="updateNotice" role="status" hidden>
+        <p data-i18n="pwa.updateAvailable">Hay una nueva versión disponible.</p>
+        <div class="notice-buttons">
+          <button type="button" class="btn btn-small btn-primary" id="updateButton" data-i18n="pwa.update">Actualizar</button>
+          <button type="button" class="btn btn-small" id="updateLaterButton" data-i18n="pwa.later">Más tarde</button>
+        </div>
+      </div>
+      <p class="notice" id="pwaMessage" role="status" hidden></p>
+    </div>
+    <p class="offline-badge" id="offlineBadge" role="status" hidden data-i18n="pwa.offline">Sin conexión</p>
   </main>
 
   <!-- Shared by the main menu and the game-over screen -->
   <template id="promoTemplate">
     <aside class="promo" aria-label="Fronton Racket">
-      <p class="promo-title">¿Te animás a jugar de verdad?</p>
-      <p>Descubrí nuestras paletas artesanales, fabricadas en Montevideo, Uruguay.</p>
+      <p class="promo-title" data-i18n="promo.title">¿Te animás a jugar de verdad?</p>
+      <p data-i18n="promo.text">Descubrí nuestras paletas artesanales, fabricadas en Montevideo, Uruguay.</p>
       <div class="promo-links">
-        <a data-link="whatsappPaddles">Consultar por WhatsApp</a>
-        <a data-link="whatsappLearn">Quiero aprender a jugar</a>
-        <a data-link="website">Ver el sitio web</a>
+        <a data-link="whatsappPaddles" data-i18n="promo.whatsapp">Consultar por WhatsApp</a>
+        <a data-link="whatsappLearn" data-i18n="promo.learn">Quiero aprender a jugar</a>
+        <a data-link="website" data-i18n="promo.website">Ver el sitio web</a>
+        <a data-link="courtsMap"><svg class="pin" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7.5 7.5 0 0 0-7.5 7.5C4.5 15 12 22 12 22s7.5-7 7.5-12.5A7.5 7.5 0 0 0 12 2zm0 10.3a2.8 2.8 0 1 1 0-5.6 2.8 2.8 0 0 1 0 5.6z"/></svg><span data-i18n="promo.map">Mapa de frontones y paredes</span></a>
       </div>
     </aside>
   </template>
 
-  <noscript><p class="noscript">Para jugar necesitás activar JavaScript en el navegador.</p></noscript>
+  <noscript><p class="noscript">Para jugar necesitás activar JavaScript en el navegador.<br><span lang="en">Please enable JavaScript in your browser to play.</span></p></noscript>
+  <script src="translations.js"></script>
   <script src="game.js"></script>
+  <script src="./pwa.js" defer></script>
 </body>
 </html>
