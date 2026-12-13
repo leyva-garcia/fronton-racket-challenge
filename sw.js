@@ -13,7 +13,7 @@
    ========================================================================== */
 'use strict';
 
-const CACHE_VERSION = 'v1.0.0';
+const CACHE_VERSION = 'v1.0.1';
 const BUILD = '8af46993'; // written by tools/update-version.js
 
 const CACHE_PREFIX = 'fronton-racket-challenge-';
